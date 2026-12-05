@@ -140,7 +140,6 @@ A password proves possession of a secret, not identity or authorship.
   recomputing a package hash without the password.
 - Record size, and therefore approximate payload size, is visible.
 - Keys and passwords are not wiped from memory.
-- The CBOR library in use, `serde_cbor`, is no longer maintained.
 - The library's `extract` writes data as each chunk authenticates; on error the
   caller must discard the output. The CLI does this for you.
 

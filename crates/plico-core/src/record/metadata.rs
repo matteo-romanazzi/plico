@@ -5,7 +5,6 @@ use crate::record::section_header::{SectionHeader, SectionType};
 use crate::record::domain::{FileMetadata, RecordMetadata};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
-use serde_cbor::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MetadataSection {
@@ -134,25 +133,28 @@ impl MetadataSection {
 
 // Private CBOR representation.
 // Domain types remain independent of serialization libraries.
+//
+// Fields are written in declaration order. Keep them in canonical CBOR order:
+// shorter names first, then alphabetically.
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RecordMetadataWire {
     user: String,
     record_id: ByteBuf,
-    operation_time: i64,
-    file_metadata: FileMetadataWire,
     payload_hash: ByteBuf,
+    file_metadata: FileMetadataWire,
+    operation_time: i64,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileMetadataWire {
     filename: String,
+    file_hash: ByteBuf,
+    file_size: u64,
     media_type: String,
     file_instance_id: ByteBuf,
-    file_size: u64,
-    file_hash: ByteBuf,
 }
 
 fn validate(metadata: &RecordMetadata) -> Result<(), MetadataError> {
@@ -206,25 +208,22 @@ fn encode_metadata(metadata: &RecordMetadata) -> Result<Vec<u8>, MetadataError> 
         },
     };
 
-    // Value maps have deterministic key ordering.
-    let value = serde_cbor::value::to_value(wire).map_err(|_| MetadataError::Cbor)?;
+    to_cbor(&wire)
+}
 
-    serde_cbor::to_vec(&value).map_err(|_| MetadataError::Cbor)
+fn to_cbor(wire: &RecordMetadataWire) -> Result<Vec<u8>, MetadataError> {
+    cbor4ii::serde::to_vec(Vec::new(), wire).map_err(|_| MetadataError::Cbor)
 }
 
 fn decode_metadata(bytes: &[u8]) -> Result<RecordMetadata, MetadataError> {
-    let value: Value = serde_cbor::from_slice(bytes).map_err(|_| MetadataError::Cbor)?;
+    let wire: RecordMetadataWire =
+        cbor4ii::serde::from_slice(bytes).map_err(|_| MetadataError::Cbor)?;
 
     // Reject CBOR representations that do not match
     // the chosen deterministic encoding.
-    let canonical = serde_cbor::to_vec(&value).map_err(|_| MetadataError::Cbor)?;
-
-    if canonical != bytes {
+    if to_cbor(&wire)? != bytes {
         return Err(MetadataError::NonCanonicalCbor);
     }
-
-    let wire: RecordMetadataWire =
-        serde_cbor::value::from_value(value).map_err(|_| MetadataError::Cbor)?;
 
     let record_id_bytes: [u8; 16] = wire
         .record_id
@@ -317,37 +316,57 @@ mod tests {
         assert!(section.decrypt(&header, &dek).is_err());
     }
 
+    /// Pins the exact bytes: names, types, order and integer widths.
     #[test]
-    fn metadata_cbor_schema() {
+    fn metadata_cbor_encoding() {
+        let expected = [
+            "a5",                                 // map of 5
+            "6475736572",                         // "user"
+            "65616c696365",                       // "alice"
+            "697265636f72645f6964",               // "record_id"
+            "5000000000000000000000000000003039", // 16 bytes
+            "6c7061796c6f61645f68617368",         // "payload_hash"
+            "5820",                               // 32 bytes
+            &"07".repeat(32),
+            "6d66696c655f6d65746164617461", // "file_metadata"
+            "a5",                           // map of 5
+            "6866696c656e616d65",           // "filename"
+            "6c646f63756d656e742e706466",   // "document.pdf"
+            "6966696c655f68617368",         // "file_hash"
+            "5820",                         // 32 bytes
+            &"2a".repeat(32),
+            "6966696c655f73697a65",               // "file_size"
+            "190400",                             // 1024
+            "6a6d656469615f74797065",             // "media_type"
+            "6f6170706c69636174696f6e2f706466",   // "application/pdf"
+            "7066696c655f696e7374616e63655f6964", // "file_instance_id"
+            "5000000000000000000000000000010932", // 16 bytes
+            "6e6f7065726174696f6e5f74696d65",     // "operation_time"
+            "1b00000199c82cc000",                 // 1760000000000
+        ]
+        .concat();
+
         let bytes = encode_metadata(&sample_metadata()).unwrap();
-        let Value::Map(record) = serde_cbor::from_slice(&bytes).unwrap() else {
-            panic!("expected a CBOR map");
-        };
-        let field = |name: &str| record[&Value::Text(name.into())].clone();
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
 
-        assert_eq!(record.len(), 5);
-        assert_eq!(field("payload_hash"), Value::Bytes(vec![7; 32]));
-        assert_eq!(field("user"), Value::Text("alice".into()));
-        assert_eq!(
-            field("record_id"),
-            Value::Bytes(12345u128.to_be_bytes().to_vec())
-        );
-        assert_eq!(field("operation_time"), Value::Integer(1_760_000_000_000));
+        assert_eq!(hex, expected);
+    }
 
-        let Value::Map(file) = field("file_metadata") else {
-            panic!("expected a CBOR map");
-        };
-        let field = |name: &str| file[&Value::Text(name.into())].clone();
+    #[test]
+    fn non_canonical_metadata_is_rejected() {
+        let bytes = encode_metadata(&sample_metadata()).unwrap();
 
-        assert_eq!(file.len(), 5);
-        assert_eq!(field("filename"), Value::Text("document.pdf".into()));
-        assert_eq!(field("media_type"), Value::Text("application/pdf".into()));
-        assert_eq!(
-            field("file_instance_id"),
-            Value::Bytes(67890u128.to_be_bytes().to_vec())
-        );
-        assert_eq!(field("file_size"), Value::Integer(1024));
-        assert_eq!(field("file_hash"), Value::Bytes(vec![42; 32]));
+        // The map length written in two bytes instead of one.
+        let mut long_length = vec![0xb8, 0x05];
+        long_length.extend_from_slice(&bytes[1..]);
+        assert!(matches!(
+            decode_metadata(&long_length),
+            Err(MetadataError::NonCanonicalCbor)
+        ));
+
+        let mut trailing = bytes;
+        trailing.push(0);
+        assert!(decode_metadata(&trailing).is_err());
     }
 
     #[test]
