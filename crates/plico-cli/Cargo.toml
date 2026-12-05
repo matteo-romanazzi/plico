@@ -1,0 +1,18 @@
+[package]
+name = "plico-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line frontend for the Plico record engine"
+readme = "../../README.md"
+publish = false
+
+[[bin]]
+name = "plico"
+path = "src/main.rs"
+
+[dependencies]
+plico-core = { path = "../plico-core" }
+rpassword = "7"
+tempfile = "3"
+ureq = "3"

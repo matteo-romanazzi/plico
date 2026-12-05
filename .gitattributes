@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.plico binary
+*.tsq binary
+*.tsr binary
