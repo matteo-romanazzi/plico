@@ -44,7 +44,9 @@ pub fn evidence<R: Read + Seek>(reader: &mut R) -> Result<Evidence, RecordError>
     })
 }
 
-/// Appends a token as a new EVIDENCE section. No password is needed.
+/// Appends a token over the record commitment as a new EVIDENCE section. No
+/// password is needed. For a token over the plaintext, see
+/// [`OpenRecord::append_content_timestamp`](crate::OpenRecord::append_content_timestamp).
 ///
 /// The record is modified in place; work on a copy if a failed write must not
 /// damage the original.
@@ -54,66 +56,81 @@ pub fn append_timestamp<F: Read + Write + Seek>(
 ) -> Result<(), RecordError> {
     let layout = Layout::scan(record)?;
 
-    if commitment(record, layout.core_length)? != token.commitment {
+    if commitment(record, layout.core_length)? != token.hash {
         return Err(RecordError::Timestamp(
             "token belongs to a different record",
         ));
     }
-    if layout.evidence.len() >= MAX_EVIDENCE_SECTIONS {
-        return Err(RecordError::Timestamp("record holds too many tokens"));
-    }
-
     let header = SectionHeader {
         section_type: SectionType::Evidence,
         section_version: 1,
         body_length: token.der.len() as u64 + 2,
     };
+    let mut body = EVIDENCE_RFC3161.to_be_bytes().to_vec();
+    body.extend_from_slice(&token.der);
+
+    append_section(record, &layout, &header, &body)
+}
+
+/// Writes one more evidence section at the end of a scanned record.
+pub(crate) fn append_section<F: Write + Seek>(
+    record: &mut F,
+    layout: &Layout,
+    header: &SectionHeader,
+    body: &[u8],
+) -> Result<(), RecordError> {
+    if layout.evidence_sections() >= MAX_EVIDENCE_SECTIONS {
+        return Err(RecordError::Timestamp("record holds too many tokens"));
+    }
     if header.body_length > MAX_EVIDENCE_BODY {
         return Err(RecordError::Timestamp("token is too large"));
     }
 
     record.seek(SeekFrom::End(0))?;
     record.write_all(&header.to_bytes())?;
-    record.write_all(&EVIDENCE_RFC3161.to_be_bytes())?;
-    record.write_all(&token.der)?;
+    record.write_all(body)?;
     record.flush()?;
 
     Ok(())
 }
 
-fn commitment<R: Read + Seek>(reader: &mut R, length: u64) -> Result<[u8; 32], RecordError> {
+pub(crate) fn commitment<R: Read + Seek>(
+    reader: &mut R,
+    length: u64,
+) -> Result<[u8; 32], RecordError> {
     reader.seek(SeekFrom::Start(0))?;
     Ok(help_sha256::hash_reader(&mut reader.by_ref().take(length))?)
 }
 
-/// A pending request for a timestamp over one record commitment.
+/// A pending request for a timestamp over one SHA-256 hash: a record commitment
+/// or the hash of a record's plaintext.
 #[derive(Debug)]
 pub struct TimestampRequest {
-    commitment: [u8; 32],
+    hash: [u8; 32],
     nonce: Int,
 }
 
 /// A token whose hash and nonce matched the request. Its signature is unverified.
 #[derive(Debug)]
 pub struct TimestampToken {
-    commitment: [u8; 32],
-    der: Vec<u8>,
+    pub(crate) hash: [u8; 32],
+    pub(crate) der: Vec<u8>,
 }
 
 impl TimestampRequest {
-    pub fn new(commitment: [u8; 32]) -> Result<Self, RecordError> {
+    pub fn new(hash: [u8; 32]) -> Result<Self, RecordError> {
         let mut nonce = help_random::generate::<8>()?;
         // Keep the INTEGER positive and exactly eight bytes long.
         nonce[0] = (nonce[0] & 0x7f) | 0x40;
         let nonce = Int::new(&nonce).map_err(|_| RecordError::Timestamp("cannot encode nonce"))?;
 
-        Ok(Self { commitment, nonce })
+        Ok(Self { hash, nonce })
     }
 
     /// Rebuilds a request with a known nonce, to replay recorded replies.
     #[cfg(test)]
-    pub(crate) fn from_parts(commitment: [u8; 32], nonce: Int) -> Self {
-        Self { commitment, nonce }
+    pub(crate) fn from_parts(hash: [u8; 32], nonce: Int) -> Self {
+        Self { hash, nonce }
     }
 
     /// The DER `TimeStampReq`, asking the authority to include its certificate.
@@ -127,7 +144,7 @@ impl TimestampRequest {
                     oid: SHA_256,
                     parameters: None,
                 },
-                hashed_message: OctetString::new(self.commitment.to_vec()).map_err(error)?,
+                hashed_message: OctetString::new(self.hash.to_vec()).map_err(error)?,
             },
             req_policy: None,
             nonce: Some(self.nonce.clone()),
@@ -150,11 +167,7 @@ impl TimestampRequest {
         let token = token.ok_or(RecordError::Timestamp("response carries no token"))?;
 
         let info = token_info(token).map_err(|_| RecordError::Timestamp("malformed token"))?;
-        let imprint = &info.message_imprint;
-
-        if imprint.hash_algorithm.oid != SHA_256
-            || imprint.hashed_message.as_bytes() != self.commitment
-        {
+        if !imprint_matches(&info, &self.hash) {
             return Err(RecordError::Timestamp("token covers a different hash"));
         }
         if info.nonce.as_ref() != Some(&self.nonce) {
@@ -162,10 +175,20 @@ impl TimestampRequest {
         }
 
         Ok(TimestampToken {
-            commitment: self.commitment,
+            hash: self.hash,
             der: token.to_vec(),
         })
     }
+}
+
+fn imprint_matches(info: &TstInfo, hash: &[u8; 32]) -> bool {
+    let imprint = &info.message_imprint;
+    imprint.hash_algorithm.oid == SHA_256 && imprint.hashed_message.as_bytes() == hash
+}
+
+/// Whether a DER token is well formed and covers this SHA-256 hash.
+pub(crate) fn token_covers(token: &[u8], hash: &[u8; 32]) -> bool {
+    token_info(token).is_ok_and(|info| imprint_matches(&info, hash))
 }
 
 /// Splits a response into its status and the token's original bytes.

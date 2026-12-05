@@ -54,20 +54,39 @@ overwritten by `create`, `extract` or `evidence`.
 
 After `cargo build --release` the binary is `target/release/plico`.
 
+There are two kinds of timestamp:
+
+| Kind | What the authority stamps | Password | Stored |
+|---|---|---|---|
+| Content (default) | SHA-256 of your file | Needed | Encrypted |
+| Package (`--package`) | SHA-256 of the encrypted record | Not needed | Readable |
+
+> **Privacy:** a content timestamp sends the authority the plain SHA-256 of your
+> file. An authority that already has the file, or can guess it, can recognise
+> it.
+
 ```bash
 plico timestamp readme.plico --tsa <url of an RFC 3161 authority>
-plico evidence  readme.plico tokens/
+plico timestamp readme.plico --tsa <url> --package
 ```
 
-`timestamp` sends the authority only a SHA-256 hash of the encrypted record, and
-needs no password. It checks the reply's status, hash and nonce, then adds the
-token to the record.
+Both check the reply's status, hash and nonce, then add the token to the record.
+A content timestamp first decrypts the file to confirm that it matches the hash
+being stamped.
 
 **The tool does not verify the authority's signature or certificates.** Do that
-with OpenSSL, using the commitment printed by `evidence` and the authority's CA
-certificate:
+with OpenSSL, using the authority's CA certificate. For content timestamps:
 
 ```bash
+plico evidence readme.plico tokens/ --content
+plico extract  readme.plico readme.recovered.md
+openssl ts -verify -data readme.recovered.md -token_in -in tokens/content-token-1.der -CAfile <ca.pem>
+```
+
+For package timestamps, use the commitment printed by `evidence`:
+
+```bash
+plico evidence readme.plico tokens/
 openssl ts -verify -digest <commitment> -token_in -in tokens/token-1.der -CAfile <ca.pem>
 ```
 
@@ -83,24 +102,27 @@ If the authority's own certificate chain needs intermediates, add
 | Payload | Encrypted and authenticated in 256 KiB chunks, with an authenticated end marker |
 | Metadata | Deterministic CBOR, encrypted and authenticated |
 | Extraction | Size and SHA-256 checked against the metadata |
-| Timestamps (work in progress) | RFC 3161 tokens over the record commitment, stored but not verified |
+| Timestamps (work in progress) | RFC 3161 tokens over the file or the record commitment, stored but not verified |
 
 Container layout:
 
 ```text
-header | ROOT_KEY_DERIVATION | KEY_ENVELOPE | PAYLOAD | METADATA | EVIDENCE*
+header | ROOT_KEY_DERIVATION | KEY_ENVELOPE | PAYLOAD | METADATA | timestamps*
 \_______________________ record commitment _______________________/
 ```
 
-The record commitment is the SHA-256 of everything before the first `EVIDENCE`
-section.
+The timestamp sections are `EVIDENCE` (package) and `CONTENT_EVIDENCE`
+(content, encrypted), in any order. The record commitment is the SHA-256 of
+everything before the first of them. Version `v0.1.0` cannot read a record that
+holds a content timestamp.
 
 A password proves possession of a secret, not identity or authorship.
 
 ## Known limitations
 
-- Timestamp sections are not protected by the password. Anyone can add or remove
-  them, so a token means nothing until its signature has been verified.
+- Anyone can remove timestamp sections, and add package timestamps, without the
+  password. A token means nothing until its signature has been verified.
+- Package timestamps do not cover content timestamps.
 - Record size, and therefore approximate payload size, is visible.
 - Keys and passwords are not wiped from memory.
 - The CBOR library in use, `serde_cbor`, is no longer maintained.

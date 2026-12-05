@@ -1,13 +1,15 @@
 //! Reads a whole container's structure without needing the password.
 //!
 //! Order: header, ROOT_KEY_DERIVATION, KEY_ENVELOPE, PAYLOAD, METADATA,
-//! then zero or more EVIDENCE sections, then end of file.
+//! then zero or more EVIDENCE and CONTENT_EVIDENCE sections in any order, then
+//! end of file.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::RangeInclusive;
 
 use crate::api::RecordError;
 use crate::record::container_header::ContainerHeader;
+use crate::record::content_evidence;
 use crate::record::key_envelope::KeyEnvelopeSection;
 use crate::record::metadata::MetadataSection;
 use crate::record::payload::PayloadSection;
@@ -16,8 +18,9 @@ use crate::record::section_header::{SectionHeader, SectionType};
 
 /// Largest accepted METADATA body.
 const MAX_METADATA_BODY: u64 = 8 * 1024;
-/// Largest accepted EVIDENCE body, including the evidence type.
+/// Largest accepted body of either evidence section.
 pub(crate) const MAX_EVIDENCE_BODY: u64 = 64 * 1024;
+/// Limit on both kinds of evidence section combined.
 pub(crate) const MAX_EVIDENCE_SECTIONS: usize = 64;
 pub(crate) const EVIDENCE_RFC3161: u16 = 1;
 
@@ -31,8 +34,16 @@ pub(crate) struct Layout {
     pub metadata: MetadataSection,
     /// Offset just past METADATA: the bytes a timestamp commits to.
     pub core_length: u64,
-    /// DER timestamp tokens, in file order.
+    /// DER timestamp tokens over the record commitment, in file order.
     pub evidence: Vec<Vec<u8>>,
+    /// Still encrypted CONTENT_EVIDENCE sections, in file order.
+    pub content_evidence: Vec<(SectionHeader, Vec<u8>)>,
+}
+
+impl Layout {
+    pub(crate) fn evidence_sections(&self) -> usize {
+        self.evidence.len() + self.content_evidence.len()
+    }
 }
 
 impl Layout {
@@ -67,16 +78,28 @@ impl Layout {
         let core_length = reader.stream_position()?;
 
         let mut evidence = Vec::new();
+        let mut content_evidence = Vec::new();
         while reader.stream_position()? < file_length {
-            if evidence.len() == MAX_EVIDENCE_SECTIONS {
+            if evidence.len() + content_evidence.len() == MAX_EVIDENCE_SECTIONS {
                 return Err(RecordError::InvalidFormat("too many evidence sections"));
             }
-            let header = expect_header(reader, SectionType::Evidence, 3..=MAX_EVIDENCE_BODY)?;
-            let mut body = read_body(reader, &header)?;
-            if u16::from_be_bytes([body[0], body[1]]) != EVIDENCE_RFC3161 {
-                return Err(RecordError::InvalidFormat("unknown evidence type"));
+            let header = read_header(reader)?;
+            match header.section_type {
+                SectionType::Evidence => {
+                    check_header(&header, 3..=MAX_EVIDENCE_BODY)?;
+                    let mut body = read_body(reader, &header)?;
+                    if u16::from_be_bytes([body[0], body[1]]) != EVIDENCE_RFC3161 {
+                        return Err(RecordError::InvalidFormat("unknown evidence type"));
+                    }
+                    evidence.push(body.split_off(2));
+                }
+                SectionType::ContentEvidence => {
+                    let smallest = content_evidence::OVERHEAD as u64 + 1;
+                    check_header(&header, smallest..=MAX_EVIDENCE_BODY)?;
+                    content_evidence.push((header, read_body(reader, &header)?));
+                }
+                _ => return Err(RecordError::InvalidFormat("unexpected section")),
             }
-            evidence.push(body.split_off(2));
         }
 
         Ok(Self {
@@ -89,6 +112,7 @@ impl Layout {
             metadata,
             core_length,
             evidence,
+            content_evidence,
         })
     }
 }
@@ -99,29 +123,36 @@ fn read_array<R: Read, const N: usize>(reader: &mut R) -> Result<[u8; N], Record
     Ok(bytes)
 }
 
-fn expect_header<R: Read>(
-    reader: &mut R,
-    section_type: SectionType,
-    lengths: RangeInclusive<u64>,
-) -> Result<SectionHeader, RecordError> {
+fn read_header<R: Read>(reader: &mut R) -> Result<SectionHeader, RecordError> {
     let bytes: [u8; SectionHeader::SIZE] = read_array(reader)?;
-    let header = SectionHeader::from_bytes(&bytes)
-        .map_err(|_| RecordError::InvalidFormat("unknown section type"))?;
+    SectionHeader::from_bytes(&bytes)
+        .map_err(|_| RecordError::InvalidFormat("unknown section type"))
+}
 
-    if header.section_type != section_type {
-        return Err(RecordError::InvalidFormat("unexpected section"));
-    }
+fn check_header(header: &SectionHeader, lengths: RangeInclusive<u64>) -> Result<(), RecordError> {
     if header.section_version != 1 {
         return Err(RecordError::UnsupportedVersion);
     }
     if !lengths.contains(&header.body_length) {
         return Err(RecordError::InvalidFormat("invalid section length"));
     }
+    Ok(())
+}
 
+fn expect_header<R: Read>(
+    reader: &mut R,
+    section_type: SectionType,
+    lengths: RangeInclusive<u64>,
+) -> Result<SectionHeader, RecordError> {
+    let header = read_header(reader)?;
+    if header.section_type != section_type {
+        return Err(RecordError::InvalidFormat("unexpected section"));
+    }
+    check_header(&header, lengths)?;
     Ok(header)
 }
 
-/// Callers must have bounded `body_length` with [`expect_header`] first.
+/// Callers must have bounded `body_length` with [`check_header`] first.
 fn read_body<R: Read>(reader: &mut R, header: &SectionHeader) -> Result<Vec<u8>, RecordError> {
     let length = usize::try_from(header.body_length)
         .map_err(|_| RecordError::InvalidFormat("invalid section length"))?;

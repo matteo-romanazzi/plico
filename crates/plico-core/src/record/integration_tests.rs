@@ -6,8 +6,8 @@ use der::Decode;
 use x509_tsp::TimeStampReq;
 
 use crate::{
-    CreateInput, RecordError, RecordMetadata, TimestampRequest, append_timestamp, create, evidence,
-    open,
+    CreateInput, RecordError, RecordMetadata, TimestampRequest, TimestampToken, append_timestamp,
+    create, evidence, open,
 };
 
 const PASSWORD: &[u8] = b"an arbitrary user password";
@@ -21,6 +21,11 @@ const SAMPLE: &[u8] = include_bytes!("fixtures/sample.plico");
 const SAMPLE_QUERY: &[u8] = include_bytes!("fixtures/sample.tsq");
 const GRANTED: &[u8] = include_bytes!("fixtures/granted.tsr");
 const REJECTED: &[u8] = include_bytes!("fixtures/rejected.tsr");
+// A request and reply over the SHA-256 of the sample record's payload.
+const CONTENT_QUERY: &[u8] = include_bytes!("fixtures/content.tsq");
+const CONTENT_GRANTED: &[u8] = include_bytes!("fixtures/content.tsr");
+const SAMPLE_PASSWORD: &[u8] = b"fixture password";
+const SAMPLE_PAYLOAD: &[u8] = b"Plico fixture payload\n";
 
 fn input() -> CreateInput {
     CreateInput {
@@ -228,5 +233,115 @@ fn mismatched_and_refused_replies_are_rejected() {
     assert!(matches!(
         garbage,
         Err(RecordError::Timestamp("malformed response"))
+    ));
+}
+
+fn content_token() -> TimestampToken {
+    let hash = open(Cursor::new(SAMPLE), SAMPLE_PASSWORD)
+        .unwrap()
+        .metadata()
+        .file_metadata
+        .file_hash;
+    let query = TimeStampReq::from_der(CONTENT_QUERY).unwrap();
+    TimestampRequest::from_parts(hash, query.nonce.unwrap())
+        .accept(CONTENT_GRANTED)
+        .unwrap()
+}
+
+/// The sample record with `count` content timestamps appended.
+fn with_content_timestamps(count: usize) -> Vec<u8> {
+    let token = content_token();
+    let mut opened = open(Cursor::new(SAMPLE), SAMPLE_PASSWORD).unwrap();
+    let mut record = Cursor::new(SAMPLE.to_vec());
+    for _ in 0..count {
+        opened
+            .append_content_timestamp(&mut record, &token)
+            .unwrap();
+    }
+    record.into_inner()
+}
+
+#[test]
+fn content_timestamp_is_stored_encrypted_and_read_back() {
+    let record = with_content_timestamps(1);
+    let token = content_token();
+
+    let opened = open(Cursor::new(&record), SAMPLE_PASSWORD).unwrap();
+    assert_eq!(opened.content_timestamp_count(), 1);
+    assert_eq!(opened.evidence_count(), 0);
+    assert_eq!(
+        opened.content_timestamps().unwrap(),
+        std::slice::from_ref(&token.der)
+    );
+
+    // Neither the token nor the plaintext hash is readable without the password.
+    let hash = token.hash;
+    assert!(token.der.windows(32).any(|window| window == hash));
+    assert!(!record.windows(32).any(|window| window == hash));
+
+    assert_eq!(recover(&record, SAMPLE_PASSWORD).unwrap(), SAMPLE_PAYLOAD);
+    let found = evidence(&mut Cursor::new(&record)).unwrap();
+    assert_eq!(found.commitment, sample_commitment());
+    assert!(found.tokens.is_empty());
+}
+
+#[test]
+fn modified_content_timestamp_is_rejected_without_blocking_extraction() {
+    let mut record = with_content_timestamps(1);
+    *record.last_mut().unwrap() ^= 0x01;
+
+    let opened = open(Cursor::new(&record), SAMPLE_PASSWORD).unwrap();
+    assert!(matches!(
+        opened.content_timestamps(),
+        Err(RecordError::AuthenticationFailed)
+    ));
+    assert_eq!(recover(&record, SAMPLE_PASSWORD).unwrap(), SAMPLE_PAYLOAD);
+}
+
+#[test]
+fn content_timestamp_must_match_the_content_and_the_record() {
+    // A token over the record commitment is not a token over the content.
+    let package = sample_request(sample_commitment()).accept(GRANTED).unwrap();
+    let mut sample = open(Cursor::new(SAMPLE), SAMPLE_PASSWORD).unwrap();
+    let mut destination = Cursor::new(SAMPLE.to_vec());
+    assert!(matches!(
+        sample.append_content_timestamp(&mut destination, &package),
+        Err(RecordError::Timestamp("token covers a different hash"))
+    ));
+
+    // The right token, but another record as destination.
+    let (other, _) = make_record(SAMPLE_PAYLOAD);
+    let mut other = Cursor::new(other);
+    assert!(matches!(
+        sample.append_content_timestamp(&mut other, &content_token()),
+        Err(RecordError::Timestamp("destination is a different record"))
+    ));
+    assert_eq!(destination.into_inner(), SAMPLE);
+}
+
+#[test]
+fn both_kinds_of_timestamp_can_be_mixed() {
+    let package = sample_request(sample_commitment()).accept(GRANTED).unwrap();
+    let mut record = Cursor::new(with_content_timestamps(1));
+    append_timestamp(&mut record, &package).unwrap();
+    open(Cursor::new(SAMPLE), SAMPLE_PASSWORD)
+        .unwrap()
+        .append_content_timestamp(&mut record, &content_token())
+        .unwrap();
+    let record = record.into_inner();
+
+    let opened = open(Cursor::new(&record), SAMPLE_PASSWORD).unwrap();
+    assert_eq!(opened.content_timestamps().unwrap().len(), 2);
+    assert_eq!(opened.evidence_count(), 1);
+}
+
+#[test]
+fn timestamp_limit_counts_both_kinds() {
+    let mut record = Cursor::new(with_content_timestamps(64));
+    let package = sample_request(sample_commitment()).accept(GRANTED).unwrap();
+
+    assert!(matches!(
+        append_timestamp(&mut record, &package),
+        Err(RecordError::Timestamp("record holds too many tokens"))
     ));
 }

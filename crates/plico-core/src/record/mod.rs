@@ -1,4 +1,5 @@
 pub(crate) mod container_header;
+pub(crate) mod content_evidence;
 pub(crate) mod domain;
 pub(crate) mod key_envelope;
 pub(crate) mod layout;
