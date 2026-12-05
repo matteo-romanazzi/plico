@@ -23,5 +23,6 @@ cargo fmt --all -- --check
 
 ## Current state
 
-Records can be created, inspected and extracted. RFC 3161 timestamp tokens can
-be requested and stored; their signatures are not verified.
+Records can be created, inspected and extracted. Timestamping (RFC 3161) is a
+work-in-progress feature: tokens can be requested and stored, but their
+signatures are not verified, and it has not been tried against a real authority.

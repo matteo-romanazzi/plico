@@ -18,6 +18,8 @@ Usage:
   plico timestamp <record> --tsa <url>
   plico evidence <record> <directory>
 
+Timestamping is a work in progress: signatures are not verified.
+
 Passwords are prompted for. When standard input is not a terminal, the first
 line of standard input is used instead.";
 

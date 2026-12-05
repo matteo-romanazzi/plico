@@ -5,9 +5,8 @@
 > matters yet.
 
 Plico is a single, self-contained file that protects a document with a
-password, detects modification of its protected contents, and can store RFC 3161
-timestamp tokens, whose signatures the tool does not verify. Each record
-currently holds one file. This repository holds the Rust library (`plico-core`)
+password and detects modification of its protected contents. Each record
+currently holds one file. Timestamping is a work-in-progress feature. This repository holds the Rust library (`plico-core`)
 and the `plico` command-line tool (`plico-cli`).
 
 ## Quickstart
@@ -25,7 +24,11 @@ You are prompted for the password. When standard input is not a terminal, the
 first line of standard input is used instead. Existing files are never
 overwritten by `create`, `extract` or `evidence`.
 
-## Timestamping
+## Timestamping (work in progress)
+
+> **This feature is not finished. Do not rely on it as proof of anything.** It has
+> only been tried against a local test authority, and the tool does not verify
+> signatures.
 
 After `cargo build --release` the binary is `target/release/plico`.
 
@@ -58,7 +61,7 @@ If the authority's own certificate chain needs intermediates, add
 | Payload | Encrypted and authenticated in 256 KiB chunks, with an authenticated end marker |
 | Metadata | Deterministic CBOR, encrypted and authenticated |
 | Extraction | Size and SHA-256 checked against the metadata |
-| Timestamps | RFC 3161 tokens over the record commitment, stored but not verified |
+| Timestamps (work in progress) | RFC 3161 tokens over the record commitment, stored but not verified |
 
 Container layout:
 
