@@ -9,6 +9,28 @@ password and detects modification of its protected contents. Each record
 currently holds one file. Timestamping is a work-in-progress feature. This repository holds the Rust library (`plico-core`)
 and the `plico` command-line tool (`plico-cli`).
 
+## Windows download
+
+To try the command-line tool without installing Rust, download the
+`windows-x86_64` zip from the repository's **Releases** page and extract it.
+Open a terminal in that folder (double-clicking `plico.exe` only flashes a
+window) and run:
+
+```powershell
+.\plico.exe --help
+.\plico.exe create README.md readme.plico --user alice --media-type text/markdown
+.\plico.exe info readme.plico
+.\plico.exe extract readme.plico readme.recovered.md
+```
+
+The binary is not code-signed, so Windows may warn before running it. To check
+the download, compare the output of this command with the `.sha256` file on the
+release page:
+
+```powershell
+Get-FileHash <downloaded zip> -Algorithm SHA256
+```
+
 ## Quickstart
 
 Install Rust from <https://rustup.rs/>, then run from this directory:

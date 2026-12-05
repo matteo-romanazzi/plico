@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      # Link the C runtime statically, so the exe needs no Visual C++ install.
+      RUSTFLAGS: -C target-feature=+crt-static
+      TAG: ${{ github.ref_name }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add $env:TARGET
+      - name: Check the tag matches the version
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object name -eq 'plico-cli').version
+          if ($env:TAG -cne "v$version") { throw "tag $env:TAG does not match version $version" }
+      - name: Test
+        run: cargo test --locked --workspace --target $env:TARGET
+      - name: Build
+        run: cargo build --locked --release -p plico-cli --target $env:TARGET
+      - name: Smoke test
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $exe = Resolve-Path "target/$env:TARGET/release/plico.exe"
+          $work = New-Item -ItemType Directory "$env:RUNNER_TEMP/smoke"
+          & $exe --help
+          'smoke-test password' | & $exe create README.md "$work/readme.plico" --user ci
+          'smoke-test password' | & $exe extract "$work/readme.plico" "$work/readme.md"
+          if ((Get-FileHash README.md).Hash -ne (Get-FileHash "$work/readme.md").Hash) {
+            throw 'extracted file differs from the input'
+          }
+      - name: Package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "plico-$env:TAG-windows-x86_64.zip"
+          Compress-Archive -DestinationPath $zip -Path "target/$env:TARGET/release/plico.exe", README.md, LICENSE-MIT, LICENSE-APACHE
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  $zip" | Set-Content "$zip.sha256"
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "plico-$env:TAG-windows-x86_64.zip"
+          @'
+          **Work in progress.** The code has not been audited. Do not use it to
+          protect anything that matters. Timestamp signatures are not verified.
+
+          Windows x86_64: extract the zip, open a terminal in that folder and run
+          `.\plico.exe --help`. The binary is not code-signed, so Windows may warn
+          before running it.
+          '@ | Set-Content "$env:RUNNER_TEMP/notes.md"
+          gh release create $env:TAG $zip "$zip.sha256" --draft --prerelease --verify-tag --title "Plico $env:TAG" --notes-file "$env:RUNNER_TEMP/notes.md"
