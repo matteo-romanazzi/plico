@@ -3,6 +3,7 @@ pub(crate) mod content_evidence;
 pub(crate) mod domain;
 pub(crate) mod key_envelope;
 pub(crate) mod layout;
+pub(crate) mod manifest;
 pub(crate) mod metadata;
 pub(crate) mod payload;
 pub(crate) mod root_key_derivation;

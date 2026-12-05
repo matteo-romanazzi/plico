@@ -142,6 +142,7 @@ struct RecordMetadataWire {
     record_id: ByteBuf,
     operation_time: i64,
     file_metadata: FileMetadataWire,
+    payload_hash: ByteBuf,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,6 +187,7 @@ fn encode_metadata(metadata: &RecordMetadata) -> Result<Vec<u8>, MetadataError> 
     validate(metadata)?;
 
     let wire = RecordMetadataWire {
+        payload_hash: ByteBuf::from(metadata.payload_hash.to_vec()),
         user: metadata.user.clone(),
         record_id: ByteBuf::from(metadata.record_id.to_be_bytes().to_vec()),
         operation_time: metadata.operation_time,
@@ -244,7 +246,14 @@ fn decode_metadata(bytes: &[u8]) -> Result<RecordMetadata, MetadataError> {
         .try_into()
         .map_err(|_| MetadataError::InvalidHashLength)?;
 
+    let payload_hash: [u8; 32] = wire
+        .payload_hash
+        .as_ref()
+        .try_into()
+        .map_err(|_| MetadataError::InvalidHashLength)?;
+
     let metadata = RecordMetadata {
+        payload_hash,
         user: wire.user,
         record_id: u128::from_be_bytes(record_id_bytes),
         operation_time: wire.operation_time,
@@ -268,6 +277,7 @@ mod tests {
 
     fn sample_metadata() -> RecordMetadata {
         RecordMetadata {
+            payload_hash: [7u8; 32],
             user: "alice".into(),
             record_id: 12345,
             operation_time: 1_760_000_000_000,
@@ -315,7 +325,8 @@ mod tests {
         };
         let field = |name: &str| record[&Value::Text(name.into())].clone();
 
-        assert_eq!(record.len(), 4);
+        assert_eq!(record.len(), 5);
+        assert_eq!(field("payload_hash"), Value::Bytes(vec![7; 32]));
         assert_eq!(field("user"), Value::Text("alice".into()));
         assert_eq!(
             field("record_id"),

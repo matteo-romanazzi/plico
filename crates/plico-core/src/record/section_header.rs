@@ -7,6 +7,7 @@ pub(crate) enum SectionType {
     Payload = 4,
     Evidence = 5,
     ContentEvidence = 6,
+    Manifest = 7,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +41,7 @@ impl SectionHeader {
             4 => SectionType::Payload,
             5 => SectionType::Evidence,
             6 => SectionType::ContentEvidence,
+            7 => SectionType::Manifest,
             value => return Err(UnknownSectionType(value)),
         };
 

@@ -8,6 +8,8 @@ pub struct RecordMetadata {
     /// Creation time from the local clock, in Unix milliseconds. Not trusted time.
     pub operation_time: i64,
     pub file_metadata: FileMetadata,
+    /// SHA-256 of the encrypted payload, computed when the record was created.
+    pub payload_hash: [u8; 32],
 }
 
 /// Description of the original plaintext payload.

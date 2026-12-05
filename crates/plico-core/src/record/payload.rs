@@ -21,6 +21,8 @@ pub(crate) struct WrittenPayload {
     pub section: PayloadSection,
     pub plaintext_hash: [u8; 32],
     pub plaintext_size: u64,
+    /// SHA-256 of the section body as written.
+    pub body_hash: [u8; 32],
 }
 
 impl PayloadSection {
@@ -50,6 +52,8 @@ impl PayloadSection {
         destination
             .write_all(&nonce_prefix)
             .map_err(PayloadError::Io)?;
+        let mut body_hasher = Sha256Hasher::new();
+        body_hasher.update(&nonce_prefix);
 
         #[cfg(test)]
         let ciphertext_offset = destination.stream_position().map_err(PayloadError::Io)?;
@@ -103,6 +107,8 @@ impl PayloadSection {
                 .write_all(&buffer[..filled])
                 .map_err(PayloadError::Io)?;
             destination.write_all(&tag).map_err(PayloadError::Io)?;
+            body_hasher.update(&buffer[..filled]);
+            body_hasher.update(&tag);
 
             chunk_index = chunk_index
                 .checked_add(1)
@@ -135,6 +141,7 @@ impl PayloadSection {
         destination
             .write_all(&end_marker_tag)
             .map_err(PayloadError::Io)?;
+        body_hasher.update(&end_marker_tag);
 
         // Backpatch the common section header.
         let end_offset = destination.stream_position().map_err(PayloadError::Io)?;
@@ -159,6 +166,7 @@ impl PayloadSection {
             },
             plaintext_hash: hasher.finalize(),
             plaintext_size,
+            body_hash: body_hasher.finalize(),
         })
     }
 

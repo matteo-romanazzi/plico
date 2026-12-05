@@ -54,25 +54,25 @@ overwritten by `create`, `extract` or `evidence`.
 
 After `cargo build --release` the binary is `target/release/plico`.
 
-There are two kinds of timestamp:
+One command adds two timestamps. What they cover is fixed by Plico:
 
-| Kind | What the authority stamps | Password | Stored |
+| Order | Token | What the authority stamps | Stored |
 |---|---|---|---|
-| Content (default) | SHA-256 of your file | Needed | Encrypted |
-| Package (`--package`) | SHA-256 of the encrypted record | Not needed | Readable |
+| 1 | Content | SHA-256 of your file | Encrypted |
+| 2 | Package | SHA-256 of the record, including the content token | Readable |
 
-> **Privacy:** a content timestamp sends the authority the plain SHA-256 of your
-> file. An authority that already has the file, or can guess it, can recognise
-> it.
+> **Privacy:** the authority receives the plain SHA-256 of your file. An
+> authority that already has the file, or can guess it, can recognise it.
 
 ```bash
 plico timestamp readme.plico --tsa <url of an RFC 3161 authority>
-plico timestamp readme.plico --tsa <url> --package
+plico info      readme.plico
 ```
 
-Both check the reply's status, hash and nonce, then add the token to the record.
-A content timestamp first decrypts the file to confirm that it matches the hash
-being stamped.
+`timestamp` asks for the password, takes the file hash from the record's metadata
+without decrypting the file, and checks each reply's status, hash and nonce. If either request
+fails, the record is left unchanged. `info` lists the attachments and fails if
+any is missing, altered, mismatched or unlisted.
 
 **The tool does not verify the authority's signature or certificates.** Do that
 with OpenSSL, using the authority's CA certificate. For content timestamps:
@@ -83,11 +83,12 @@ plico extract  readme.plico readme.recovered.md
 openssl ts -verify -data readme.recovered.md -token_in -in tokens/content-token-1.der -CAfile <ca.pem>
 ```
 
-For package timestamps, use the commitment printed by `evidence`:
+For package timestamps, which need no password, use the hash `evidence` prints
+for each token:
 
 ```bash
 plico evidence readme.plico tokens/
-openssl ts -verify -digest <commitment> -token_in -in tokens/token-1.der -CAfile <ca.pem>
+openssl ts -verify -digest <hash> -token_in -in tokens/token-1.der -CAfile <ca.pem>
 ```
 
 If the authority's own certificate chain needs intermediates, add
@@ -102,27 +103,41 @@ If the authority's own certificate chain needs intermediates, add
 | Payload | Encrypted and authenticated in 256 KiB chunks, with an authenticated end marker |
 | Metadata | Deterministic CBOR, encrypted and authenticated |
 | Extraction | Size and SHA-256 checked against the metadata |
-| Timestamps (work in progress) | RFC 3161 tokens over the file or the record commitment, stored but not verified |
+| Timestamps (work in progress) | RFC 3161 tokens over the file and the package, stored but not verified |
+| Attachments | Listed in an encrypted manifest, so removal or alteration is detected |
 
 Container layout:
 
 ```text
-header | ROOT_KEY_DERIVATION | KEY_ENVELOPE | PAYLOAD | METADATA | timestamps*
-\_______________________ record commitment _______________________/
+header | ROOT_KEY_DERIVATION | KEY_ENVELOPE | PAYLOAD | METADATA | attachments* | MANIFEST
 ```
 
-The timestamp sections are `EVIDENCE` (package) and `CONTENT_EVIDENCE`
-(content, encrypted), in any order. The record commitment is the SHA-256 of
-everything before the first of them. Version `v0.1.0` cannot read a record that
-holds a content timestamp.
+Attachments are `CONTENT_EVIDENCE` (encrypted) and `EVIDENCE` sections, each
+with its own ID. The `MANIFEST` is encrypted, always last and required. It lists
+every attachment's ID, kind and SHA-256.
+
+A package token covers the header, the `PAYLOAD` section header, the SHA-256 of
+the payload body, and everything from `METADATA` up to the token. The two key
+sections are left out, so that a later password change would not invalidate it.
+
+The file hash and the payload hash are computed once, at creation, and stored in
+the metadata. With the password they are taken as given, so `info` and
+`timestamp` do not read the payload.
+
+The format is still changing under version 1: records made by `v0.1.0` cannot be
+read by the current code, and the other way round.
 
 A password proves possession of a secret, not identity or authorship.
 
 ## Known limitations
 
-- Anyone can remove timestamp sections, and add package timestamps, without the
-  password. A token means nothing until its signature has been verified.
-- Package timestamps do not cover content timestamps.
+- Replacing a record with an older copy of itself is not detected.
+- Anyone with the password can change the attachments and the manifest.
+- Without the password the manifest cannot be checked: removing the latest
+  round of timestamps goes unnoticed.
+- A token means nothing until its signature has been verified.
+- `info` does not notice a damaged payload; `extract` does, and so does
+  recomputing a package hash without the password.
 - Record size, and therefore approximate payload size, is visible.
 - Keys and passwords are not wiped from memory.
 - The CBOR library in use, `serde_cbor`, is no longer maintained.

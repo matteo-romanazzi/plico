@@ -6,7 +6,7 @@
 //! **The authority's signature and certificates are not verified here.** Only
 //! the reply's status, hash and nonce are checked.
 
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek};
 
 use cms::content_info::ContentInfo;
 use cms::signed_data::SignedData;
@@ -16,94 +16,46 @@ use x509_cert::spki::AlgorithmIdentifierOwned;
 use x509_tsp::{MessageImprint, TimeStampReq, TspVersion, TstInfo};
 
 use crate::api::RecordError;
-use crate::crypto::{help_random, help_sha256};
-use crate::record::layout::{EVIDENCE_RFC3161, Layout, MAX_EVIDENCE_BODY, MAX_EVIDENCE_SECTIONS};
-use crate::record::section_header::{SectionHeader, SectionType};
+use crate::crypto::help_random;
+use crate::record::layout::Layout;
+use crate::record::section_header::SectionType;
 
 const SHA_256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
 const SIGNED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.2");
 const TST_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.16.1.4");
 
-/// What a record offers to, and holds from, timestamp authorities.
+/// A package timestamp as stored in a record.
 #[derive(Debug)]
-pub struct Evidence {
-    /// SHA-256 of the record up to the end of METADATA.
-    pub commitment: [u8; 32],
-    /// Stored DER timestamp tokens, unverified.
-    pub tokens: Vec<Vec<u8>>,
+pub struct PackageTimestamp {
+    /// The SHA-256 the token has to cover: the record up to the token, without
+    /// the key sections.
+    pub hash: [u8; 32],
+    /// The stored DER token, unverified.
+    pub token: Vec<u8>,
 }
 
-/// Reads the commitment and stored tokens. No password is needed.
-pub fn evidence<R: Read + Seek>(reader: &mut R) -> Result<Evidence, RecordError> {
+/// Reads the package timestamps, in file order. No password is needed, so the
+/// manifest is not checked: a removed latest round goes unnoticed. The payload
+/// is read once to compute its hash.
+pub fn evidence<R: Read + Seek>(reader: &mut R) -> Result<Vec<PackageTimestamp>, RecordError> {
     let layout = Layout::scan(reader)?;
-    let commitment = commitment(reader, layout.core_length)?;
 
-    Ok(Evidence {
-        commitment,
-        tokens: layout.evidence,
-    })
+    let payload_hash = layout.read_payload_hash(reader)?;
+
+    layout
+        .attachments
+        .iter()
+        .filter(|section| section.header.section_type == SectionType::Evidence)
+        .map(|section| {
+            Ok(PackageTimestamp {
+                hash: layout.package_hash(reader, &payload_hash, section.offset, &[])?,
+                token: section.package_token().to_vec(),
+            })
+        })
+        .collect()
 }
 
-/// Appends a token over the record commitment as a new EVIDENCE section. No
-/// password is needed. For a token over the plaintext, see
-/// [`OpenRecord::append_content_timestamp`](crate::OpenRecord::append_content_timestamp).
-///
-/// The record is modified in place; work on a copy if a failed write must not
-/// damage the original.
-pub fn append_timestamp<F: Read + Write + Seek>(
-    record: &mut F,
-    token: &TimestampToken,
-) -> Result<(), RecordError> {
-    let layout = Layout::scan(record)?;
-
-    if commitment(record, layout.core_length)? != token.hash {
-        return Err(RecordError::Timestamp(
-            "token belongs to a different record",
-        ));
-    }
-    let header = SectionHeader {
-        section_type: SectionType::Evidence,
-        section_version: 1,
-        body_length: token.der.len() as u64 + 2,
-    };
-    let mut body = EVIDENCE_RFC3161.to_be_bytes().to_vec();
-    body.extend_from_slice(&token.der);
-
-    append_section(record, &layout, &header, &body)
-}
-
-/// Writes one more evidence section at the end of a scanned record.
-pub(crate) fn append_section<F: Write + Seek>(
-    record: &mut F,
-    layout: &Layout,
-    header: &SectionHeader,
-    body: &[u8],
-) -> Result<(), RecordError> {
-    if layout.evidence_sections() >= MAX_EVIDENCE_SECTIONS {
-        return Err(RecordError::Timestamp("record holds too many tokens"));
-    }
-    if header.body_length > MAX_EVIDENCE_BODY {
-        return Err(RecordError::Timestamp("token is too large"));
-    }
-
-    record.seek(SeekFrom::End(0))?;
-    record.write_all(&header.to_bytes())?;
-    record.write_all(body)?;
-    record.flush()?;
-
-    Ok(())
-}
-
-pub(crate) fn commitment<R: Read + Seek>(
-    reader: &mut R,
-    length: u64,
-) -> Result<[u8; 32], RecordError> {
-    reader.seek(SeekFrom::Start(0))?;
-    Ok(help_sha256::hash_reader(&mut reader.by_ref().take(length))?)
-}
-
-/// A pending request for a timestamp over one SHA-256 hash: a record commitment
-/// or the hash of a record's plaintext.
+/// A pending request for a timestamp over one SHA-256 hash.
 #[derive(Debug)]
 pub struct TimestampRequest {
     hash: [u8; 32],

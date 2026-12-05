@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use plico_core::{CreateInput, TimestampRequest, TimestampToken};
+use plico_core::{
+    Attachment, AttachmentKind, AttachmentState, CreateInput, OpenRecord, TimestampRequest,
+    TimestampToken,
+};
 use tempfile::NamedTempFile;
 
 const USAGE: &str = "\
@@ -15,13 +18,13 @@ Usage:
   plico create <input> <record> --user <name> [--media-type <type>]
   plico info <record>
   plico extract <record> <output>
-  plico timestamp <record> --tsa <url> [--package]
+  plico timestamp <record> --tsa <url>
   plico evidence <record> <directory> [--content]
 
-timestamp stamps the SHA-256 of the file inside the record, and sends that hash
-to the authority. With --package it stamps the encrypted record instead, which
-needs no password. evidence exports package tokens, or with --content the tokens
-over the file.
+timestamp adds two tokens: one over the file inside the record, which sends the
+authority the SHA-256 of that file, then one over the package including the
+first. evidence exports the package tokens, or with --content the tokens over
+the file.
 
 Timestamping is a work in progress: signatures are not verified.
 
@@ -41,8 +44,7 @@ fn main() -> ExitCode {
         ["create", input, record, options @ ..] => create(input.as_ref(), record.as_ref(), options),
         ["info", record] => info(record.as_ref()),
         ["extract", record, output] => extract(record.as_ref(), output.as_ref()),
-        ["timestamp", record, "--tsa", url] => timestamp_content(record.as_ref(), url),
-        ["timestamp", record, "--tsa", url, "--package"] => timestamp_package(record.as_ref(), url),
+        ["timestamp", record, "--tsa", url] => timestamp(record.as_ref(), url),
         ["evidence", record, directory] => evidence(record.as_ref(), directory.as_ref()),
         ["evidence", record, directory, "--content"] => {
             content_evidence(record.as_ref(), directory.as_ref())
@@ -111,7 +113,8 @@ fn create(input: &Path, record: &Path, options: &[&str]) -> CliResult {
 fn info(record: &Path) -> CliResult {
     let file = BufReader::new(open_file(record)?);
     let password = read_password(false)?;
-    let opened = plico_core::open(file, password.as_bytes())?;
+    let mut opened = plico_core::open(file, password.as_bytes())?;
+    let attachments = opened.check_attachments()?;
     let metadata = opened.metadata();
     let payload = &metadata.file_metadata;
 
@@ -128,14 +131,52 @@ fn info(record: &Path) -> CliResult {
         metadata.operation_time
     );
     println!(
-        "content tokens    {} (signatures not verified)",
-        opened.content_timestamp_count()
+        "attachments       {} (signatures not verified)",
+        attachments.len()
     );
-    println!(
-        "package tokens    {} (signatures not verified)",
-        opened.evidence_count()
-    );
+    for attachment in &attachments {
+        println!("  {}", describe(attachment));
+    }
+    require_intact(&attachments)
+}
+
+fn describe(attachment: &Attachment) -> String {
+    let kind = match attachment.kind {
+        AttachmentKind::ContentTimestamp => "content timestamp",
+        AttachmentKind::PackageTimestamp => "package timestamp",
+    };
+    let state = match attachment.state {
+        AttachmentState::Present => "present",
+        AttachmentState::Mismatched => "MISMATCHED",
+        AttachmentState::Altered => "ALTERED",
+        AttachmentState::Missing => "MISSING",
+        AttachmentState::Unlisted => "UNLISTED",
+    };
+    format!("{:032x}  {kind}  {state}", attachment.id)
+}
+
+fn require_intact(attachments: &[Attachment]) -> CliResult {
+    if attachments
+        .iter()
+        .any(|a| a.state != AttachmentState::Present)
+    {
+        return Err("the attachment check failed".into());
+    }
     Ok(())
+}
+
+/// Problems with the attachments do not stop extraction, but are reported.
+fn warn_about_attachments<R: io::Read + io::Seek>(opened: &mut OpenRecord<R>) {
+    match opened.check_attachments() {
+        Ok(attachments) => {
+            for attachment in &attachments {
+                if attachment.state != AttachmentState::Present {
+                    eprintln!("warning: attachment {}", describe(attachment));
+                }
+            }
+        }
+        Err(error) => eprintln!("warning: cannot check attachments: {error}"),
+    }
 }
 
 fn extract(record: &Path, output: &Path) -> CliResult {
@@ -152,41 +193,36 @@ fn extract(record: &Path, output: &Path) -> CliResult {
         destination.flush()?;
     }
     persist_new(temporary, output)?;
+    warn_about_attachments(&mut opened);
 
     println!("extracted {}", output.display());
     Ok(())
 }
 
-fn timestamp_content(record: &Path, url: &str) -> CliResult {
+fn timestamp(record: &Path, url: &str) -> CliResult {
     let file = BufReader::new(open_file(record)?);
     let password = read_password(false)?;
     let mut opened = plico_core::open(file, password.as_bytes())?;
 
-    // Never stamp a hash that the stored content does not match.
-    opened.extract(&mut io::sink())?;
+    // Check before anything is sent to the authority.
+    require_intact(&opened.check_attachments()?)?;
+
     let request = TimestampRequest::new(opened.metadata().file_metadata.file_hash)?;
-    let token = request_token(&request, url)?;
+    let pending = opened.begin_timestamp(&request_token(&request, url)?)?;
+    let request = TimestampRequest::new(pending.package_hash())?;
+    let package = request_token(&request, url)?;
 
     let mut temporary = copy_beside(record)?;
-    opened.append_content_timestamp(temporary.as_file_mut(), &token)?;
+    opened.finish_timestamp(pending, &package, temporary.as_file_mut())?;
     // Windows cannot replace a file that is still open.
     drop(opened);
     replace(temporary, record)?;
 
-    report_added("content", record);
-    Ok(())
-}
-
-fn timestamp_package(record: &Path, url: &str) -> CliResult {
-    let current = plico_core::evidence(&mut BufReader::new(open_file(record)?))?;
-    let request = TimestampRequest::new(current.commitment)?;
-    let token = request_token(&request, url)?;
-
-    let mut temporary = copy_beside(record)?;
-    plico_core::append_timestamp(temporary.as_file_mut(), &token)?;
-    replace(temporary, record)?;
-
-    report_added("package", record);
+    println!(
+        "content and package timestamps added to {}",
+        record.display()
+    );
+    println!("the authority's signatures have NOT been verified; see the README");
     Ok(())
 }
 
@@ -223,16 +259,15 @@ fn replace(temporary: NamedTempFile, record: &Path) -> CliResult {
     Ok(())
 }
 
-fn report_added(kind: &str, record: &Path) {
-    println!("{kind} timestamp added to {}", record.display());
-    println!("the authority's signature has NOT been verified; see the README");
-}
-
 fn evidence(record: &Path, directory: &Path) -> CliResult {
     let found = plico_core::evidence(&mut BufReader::new(open_file(record)?))?;
 
-    println!("commitment (sha256)  {}", hex(&found.commitment));
-    write_tokens(directory, "token", &found.tokens)
+    for (index, timestamp) in found.iter().enumerate() {
+        let hash = hex(&timestamp.hash);
+        println!("token-{} covers (sha256)  {hash}", index + 1);
+    }
+    let tokens: Vec<Vec<u8>> = found.into_iter().map(|timestamp| timestamp.token).collect();
+    write_tokens(directory, "token", &tokens)
 }
 
 fn content_evidence(record: &Path, directory: &Path) -> CliResult {

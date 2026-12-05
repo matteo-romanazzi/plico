@@ -1,11 +1,11 @@
 //! CONTENT_EVIDENCE: a timestamp token over the plaintext, encrypted because
 //! the token contains the plaintext's hash.
 //!
-//! Body: nonce | ciphertext of (evidence type, token) | tag.
+//! Body: id | nonce | ciphertext of (evidence type, token) | tag.
 
 use crate::api::RecordError;
 use crate::crypto::{help_cipher, help_random};
-use crate::record::layout::EVIDENCE_RFC3161;
+use crate::record::layout::{EVIDENCE_RFC3161, ID_LEN};
 use crate::record::section_header::{SectionHeader, SectionType};
 
 const NONCE_LEN: usize = help_cipher::NONCE_LEN;
@@ -13,10 +13,21 @@ const TAG_LEN: usize = help_cipher::TAG_LEN;
 const TYPE_LEN: usize = 2;
 
 /// Bytes a body holds besides the token.
-pub(crate) const OVERHEAD: usize = NONCE_LEN + TYPE_LEN + TAG_LEN;
+pub(crate) const OVERHEAD: usize = ID_LEN + NONCE_LEN + TYPE_LEN + TAG_LEN;
+
+/// The section header and the attachment id are authenticated with the token.
+fn associated_data(header: &SectionHeader, id: &[u8]) -> Vec<u8> {
+    let mut data = header.to_bytes().to_vec();
+    data.extend_from_slice(id);
+    data
+}
 
 /// Encrypts a token into a section header and body.
-pub(crate) fn seal(token: &[u8], dek: &[u8; 32]) -> Result<(SectionHeader, Vec<u8>), RecordError> {
+pub(crate) fn seal(
+    id: &[u8; ID_LEN],
+    token: &[u8],
+    dek: &[u8; 32],
+) -> Result<(SectionHeader, Vec<u8>), RecordError> {
     let header = SectionHeader {
         section_type: SectionType::ContentEvidence,
         section_version: 1,
@@ -27,10 +38,12 @@ pub(crate) fn seal(token: &[u8], dek: &[u8; 32]) -> Result<(SectionHeader, Vec<u
     plaintext.extend_from_slice(token);
 
     let nonce = help_random::generate::<NONCE_LEN>()?;
-    let tag = help_cipher::encrypt_in_place(dek, &nonce, &header.to_bytes(), &mut plaintext)
+    let aad = associated_data(&header, id);
+    let tag = help_cipher::encrypt_in_place(dek, &nonce, &aad, &mut plaintext)
         .map_err(|_| RecordError::Crypto("content evidence"))?;
 
-    let mut body = nonce.to_vec();
+    let mut body = id.to_vec();
+    body.extend_from_slice(&nonce);
     body.extend_from_slice(&plaintext);
     body.extend_from_slice(&tag);
 
@@ -49,13 +62,15 @@ pub(crate) fn open(
         return Err(invalid());
     }
 
-    let (nonce, rest) = body.split_at(NONCE_LEN);
+    let (id, rest) = body.split_at(ID_LEN);
+    let (nonce, rest) = rest.split_at(NONCE_LEN);
     let (ciphertext, tag) = rest.split_at(rest.len() - TAG_LEN);
     let nonce: &[u8; NONCE_LEN] = nonce.try_into().map_err(|_| invalid())?;
     let tag: &[u8; TAG_LEN] = tag.try_into().map_err(|_| invalid())?;
 
     let mut plaintext = ciphertext.to_vec();
-    help_cipher::decrypt_in_place(dek, nonce, &header.to_bytes(), &mut plaintext, tag)
+    let aad = associated_data(header, id);
+    help_cipher::decrypt_in_place(dek, nonce, &aad, &mut plaintext, tag)
         .map_err(|_| RecordError::AuthenticationFailed)?;
 
     if plaintext[..TYPE_LEN] != EVIDENCE_RFC3161.to_be_bytes() {

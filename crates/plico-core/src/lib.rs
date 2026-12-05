@@ -5,6 +5,9 @@ mod crypto;
 mod record;
 mod timestamp;
 
-pub use api::{CreateInput, OpenRecord, RecordError, create, open};
+pub use api::{
+    Attachment, AttachmentKind, AttachmentState, CreateInput, OpenRecord, PendingTimestamp,
+    RecordError, create, open,
+};
 pub use record::domain::{FileMetadata, RecordMetadata};
-pub use timestamp::{Evidence, TimestampRequest, TimestampToken, append_timestamp, evidence};
+pub use timestamp::{PackageTimestamp, TimestampRequest, TimestampToken, evidence};
