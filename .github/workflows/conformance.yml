@@ -1,0 +1,36 @@
+name: Conformance
+
+# Checks Plico's output with tools that share no code with it: OpenSSL, the
+# reference Go age library and plain zip code. See conformance/layer1.sh.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  layer1:
+    name: Layer 1 (local authority, independent tools)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: conformance/agetool/go.mod
+          cache-dependency-path: conformance/agetool/go.sum
+      - name: Build plico
+        run: cargo build --locked -p plico-cli
+      - name: Show tool versions
+        run: |
+          openssl version
+          python3 --version
+          go version
+      - name: Run
+        run: PLICO="$PWD/target/debug/plico" bash conformance/layer1.sh
