@@ -19,4 +19,5 @@ Only the latest commit on `main`.
 ## Already known
 
 The limitations listed in the [README](README.md#known-limitations) are known,
-including that certificate revocation is not checked.
+including that revocation evidence covers only the signer certificate and may
+predate the stamp (see the README).

@@ -27,5 +27,7 @@ cargo fmt --all -- --check
 `plico stamp` and `plico verify` work end to end. Timestamping is
 work-in-progress: the token's status, hash and nonce are checked, but its
 signature and certificate chain are verified (`verify.rs`, on `rustls-webpki`)
-at the token's own time, but revocation is not checked. It has been tried
-against DigiCert's public authority only.
+at the token's own time. An OCSP answer for the signer certificate is stored and
+checked offline (`ocsp.rs`); it may predate the stamp until `plico upgrade`.
+Intermediates are not covered. It has been tried against DigiCert's public
+authority only.

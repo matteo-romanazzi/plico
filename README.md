@@ -1,8 +1,8 @@
 # Plico
 
 > **Work in progress.** The command line may change without notice, the code
-> has not been audited, and revocation is not checked. Do not rely on it for
-> anything that matters yet.
+> has not been audited, and revocation evidence is only partial (see below). Do
+> not rely on it for anything that matters yet.
 
 Plico timestamps a file without uploading it. Only the file's SHA-256 goes to
 an RFC 3161 timestamp authority. The file and the authority's token are packed
@@ -47,6 +47,7 @@ overwritten.
 
 ```text
 timestamp.tst         the RFC 3161 token, in the clear
+ocsp.der              the issuer's signed "certificate is good" answer, in the clear
 container.asics.age   the file and the token, as an ASiC-S zip encrypted with age
 ```
 
@@ -75,7 +76,8 @@ If the authority's certificate chain needs intermediates, add
 
 | Layer | Standard |
 |---|---|
-| Bundle | plain zip: `timestamp.tst`, `container.asics.age` |
+| Bundle | plain zip: `timestamp.tst`, `ocsp.der` (optional), `container.asics.age` |
+| Revocation | OCSP response (RFC 6960) for the signer certificate |
 | Encryption | age, passphrase recipient (scrypt, ChaCha20-Poly1305) |
 | Container | ASiC-S zip: `mimetype`, the file, `META-INF/timestamp.tst` |
 | Timestamp | RFC 3161 token, stored byte for byte as received |
@@ -96,14 +98,38 @@ certificates in `--ca <file>` (PEM or DER) if you give it, which is how a
 private authority is trusted. `stamp` writes nothing if the reply does not check
 out. `verify` still extracts with `--extract`, but exits with an error.
 
-Not checked: **revocation** (whether the authority's certificate was cancelled),
-the ESS `signingCertificateV2` binding, and whether the authority is a
-**qualified** one under eIDAS. A trusted root does not make a stamp legally
-qualified. The time is the authority's claim.
+## Revocation evidence (OCSP)
+
+A certificate can be cancelled before it expires. Right after stamping, Plico
+asks the certificate's issuer whether the time-stamping certificate is still
+good, and stores the signed answer as `ocsp.der`. It contains nothing about your
+file. `verify` checks it **offline**: the issuer's signature, that it is about
+this certificate, and that the status is "good". So it keeps working after the
+certificates expire.
+
+**The catch: caching.** An answer proves the certificate was good at the time
+the answer was produced. Responders such as DigiCert's serve answers produced up
+to a day earlier, so right after a stamp the stored answer usually **predates**
+the stamp. It is genuine, but it does not prove the certificate was not
+revoked at the stamp. `stamp` and `verify` say so and by how much. Run
+
+```bash
+plico upgrade note.txt.plico
+```
+
+later (no password needed). It asks again and keeps the newer answer, and says
+when one finally covers the stamp. `--no-ocsp` skips the step.
+
+Covered: the **signer certificate** only. Not covered: the intermediates above it,
+delegated OCSP responders, the ESS `signingCertificateV2` binding, and whether
+the authority is a **qualified** one under eIDAS. A trusted root does not make a
+stamp legally qualified. The time is the authority's claim.
 
 ## Known limitations
 
-- Revocation is not checked, and no validation material is stored with the token.
+- Revocation: only the signer certificate, and only with answers the issuer
+  itself signed. A cached answer may predate the stamp until `plico upgrade`.
+  Nothing is re-timestamped, so the stored answer's own signature will age.
 - One file per container, held in memory (1 GiB limit when opening).
 - The salted commitment, batching, renewal and a second time source from the
   design brief are not implemented.

@@ -1,7 +1,9 @@
-//! The outer zip: the encrypted ASiC-S plus a plaintext copy of its token, so
-//! the token can be checked without the password.
+//! The outer zip: a plaintext copy of the token, optionally an OCSP response
+//! for the signer certificate, and the encrypted ASiC-S. The token and the
+//! response can be checked without the password.
 //!
-//! The copy reveals the file's SHA-256 to anyone holding the bundle.
+//! The token copy reveals the file's SHA-256 to anyone holding the bundle. The
+//! OCSP response says nothing about the file.
 
 use std::io::{Cursor, Read, Write};
 
@@ -11,20 +13,28 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::Error;
 
 const TOKEN_PATH: &str = "timestamp.tst";
+const OCSP_PATH: &str = "ocsp.der";
+const MAX_OCSP: u64 = 256 * 1024;
 const SEALED_PATH: &str = "container.asics.age";
 const MAX_TOKEN: u64 = 128 * 1024;
 
 pub struct Parts {
     pub token: Vec<u8>,
+    pub ocsp: Option<Vec<u8>>,
     pub sealed: Vec<u8>,
 }
 
-pub fn write(token: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error> {
+pub fn write(token: &[u8], ocsp: Option<&[u8]>, sealed: &[u8]) -> Result<Vec<u8>, Error> {
     let failed = |_| Error::Container("cannot write the bundle");
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
 
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
-    for (path, bytes) in [(TOKEN_PATH, token), (SEALED_PATH, sealed)] {
+    let entries = [
+        Some((TOKEN_PATH, token)),
+        ocsp.map(|ocsp| (OCSP_PATH, ocsp)),
+        Some((SEALED_PATH, sealed)),
+    ];
+    for (path, bytes) in entries.into_iter().flatten() {
         zip.start_file(path, options).map_err(failed)?;
         zip.write_all(bytes)
             .map_err(|_| Error::Container("cannot write the bundle"))?;
@@ -35,12 +45,22 @@ pub fn write(token: &[u8], sealed: &[u8]) -> Result<Vec<u8>, Error> {
 pub fn read(bytes: &[u8], max_sealed: u64) -> Result<Parts, Error> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|_| Error::Container("not a Plico bundle (zip expected)"))?;
-    if zip.len() != 2 {
-        return Err(Error::Container("expected exactly two entries"));
+    if !(2..=3).contains(&zip.len()) {
+        return Err(Error::Container("expected two or three entries"));
     }
     let token = entry(&mut zip, 0, TOKEN_PATH, MAX_TOKEN)?;
-    let sealed = entry(&mut zip, 1, SEALED_PATH, max_sealed)?;
-    Ok(Parts { token, sealed })
+    let ocsp = if zip.len() == 3 {
+        Some(entry(&mut zip, 1, OCSP_PATH, MAX_OCSP)?)
+    } else {
+        None
+    };
+    let last = zip.len() - 1;
+    let sealed = entry(&mut zip, last, SEALED_PATH, max_sealed)?;
+    Ok(Parts {
+        token,
+        ocsp,
+        sealed,
+    })
 }
 
 fn entry(
@@ -71,9 +91,15 @@ mod tests {
 
     #[test]
     fn round_trip_and_limits() {
-        let bytes = write(b"token", b"sealed").unwrap();
+        let bytes = write(b"token", None, b"sealed").unwrap();
         let parts = read(&bytes, 100).unwrap();
         assert_eq!(parts.token, b"token");
+        assert_eq!(parts.ocsp, None);
+        assert_eq!(parts.sealed, b"sealed");
+
+        let bytes = write(b"token", Some(b"ocsp"), b"sealed").unwrap();
+        let parts = read(&bytes, 100).unwrap();
+        assert_eq!(parts.ocsp.as_deref(), Some(&b"ocsp"[..]));
         assert_eq!(parts.sealed, b"sealed");
         assert!(read(&bytes, 3).is_err());
         assert!(read(b"junk", 100).is_err());

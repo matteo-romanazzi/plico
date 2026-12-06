@@ -13,9 +13,10 @@ use zeroize::Zeroizing;
 
 const USAGE: &str = "\
 Usage:
-  plico stamp <file> --tsa <url> [-o <output>] [--ca <roots.pem>]
-  plico write --tsa <url> [-o <output>] [--ca <roots.pem>]
+  plico stamp <file> --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
+  plico write --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
   plico verify <bundle> [--extract <output>] [--ca <roots.pem>]
+  plico upgrade <bundle> [--ca <roots.pem>]
 
 stamp sends the SHA-256 of the file to a timestamp authority and writes a zip
 (<file>.plico by default) holding two things: container.asics.age, the file and
@@ -33,18 +34,32 @@ verify decrypts, checks that the token covers the file and equals the plaintext
 copy, and checks the authority's signature and certificate chain. With
 --extract it also writes the file.
 
+Right after stamping, the authority's certificate issuer is asked whether that
+certificate is still good (OCSP). The signed answer is stored in the bundle as
+ocsp.der, in the clear; it says nothing about your file. verify checks it
+offline. A responder may hand back a cached answer produced BEFORE your stamp,
+which is genuine but does not prove the certificate was good at that moment.
+upgrade (no password needed) asks again and replaces the answer once a newer one
+exists. --no-ocsp skips the step.
+
 The token's signature is checked against your operating system's trusted roots,
 or only against the certificates in --ca (PEM or DER) when you give it. The
-chain is judged at the token's own time. Revocation is not checked, and a
-trusted root does not make an authority a qualified one.
+chain is judged at the token's own time. Only the signer certificate's
+revocation is covered, not the intermediates above it, and a trusted root does
+not make an authority a qualified one.
 
 The password is prompted for. When standard input is not a terminal, the first
 line of standard input is used instead.";
 
 /// Largest reply accepted from a timestamp authority.
 const MAX_TSA_REPLY: u64 = 128 * 1024;
+/// Largest reply accepted from an OCSP responder.
+const MAX_OCSP_REPLY: u64 = 256 * 1024;
 
 type CliResult = Result<(), Box<dyn Error>>;
+
+/// An OCSP answer as received, with what checking it established.
+type Fetched = (Vec<u8>, plico_core::Revocation);
 
 #[derive(Default)]
 struct Options {
@@ -54,12 +69,14 @@ struct Options {
     output: Option<PathBuf>,
     extract: Option<PathBuf>,
     ca: Option<PathBuf>,
+    no_ocsp: bool,
 }
 
 enum Command {
     Stamp(Options),
     Write(Options),
     Verify(Options),
+    Upgrade(Options),
     Help,
 }
 
@@ -82,6 +99,7 @@ fn parse(args: &[&str]) -> Result<Command, String> {
             "-o" => options.output = Some(value(word)?.into()),
             "--extract" => options.extract = Some(value(word)?.into()),
             "--ca" => options.ca = Some(value(word)?.into()),
+            "--no-ocsp" => options.no_ocsp = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
             input if options.input.is_none() => options.input = Some(input.into()),
             _ => return Err("too many arguments".into()),
@@ -117,6 +135,7 @@ fn parse(args: &[&str]) -> Result<Command, String> {
         "stamp" => wants(true, true, false).map(|()| Command::Stamp(options)),
         "write" => wants(true, false, false).map(|()| Command::Write(options)),
         "verify" => wants(false, true, true).map(|()| Command::Verify(options)),
+        "upgrade" => wants(false, true, false).map(|()| Command::Upgrade(options)),
         other => Err(format!("unknown command {other}")),
     }
 }
@@ -152,7 +171,7 @@ fn load_roots(ca: Option<&Path>) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
 fn report(verified: &plico_core::Verified) {
     // The subject comes from a certificate, so print it escaped.
     println!("signature  verified, signer {:?}", verified.signer);
-    println!("           chain trusted at the token's time; revocation NOT checked");
+    println!("           chain trusted at the token's time");
 }
 
 fn main() -> ExitCode {
@@ -163,6 +182,7 @@ fn main() -> ExitCode {
         Ok(Command::Stamp(options)) => stamp(&options),
         Ok(Command::Write(options)) => write(&options),
         Ok(Command::Verify(options)) => verify(&options),
+        Ok(Command::Upgrade(options)) => upgrade(&options),
         Ok(Command::Help) => {
             println!("{USAGE}");
             Ok(())
@@ -212,7 +232,13 @@ fn stamp_bytes(name: &str, data: &[u8], options: &Options, output: &Path) -> Cli
     // Nothing is written for a token that does not check out.
     let verified = plico_core::verify(token.der(), &roots)
         .map_err(|e| format!("the authority's reply was refused: {e} (see --ca)"))?;
-    let sealed = plico_core::seal(name, data, &token, &password)?;
+    let revocation = if options.no_ocsp {
+        None
+    } else {
+        fetch_revocation(&verified)?
+    };
+    let ocsp = revocation.as_ref().map(|(bytes, _)| bytes.as_slice());
+    let sealed = plico_core::seal(name, data, &token, ocsp, &password)?;
 
     let mut temporary = temporary_beside(output)?;
     io::Write::write_all(temporary.as_file_mut(), &sealed)?;
@@ -221,6 +247,11 @@ fn stamp_bytes(name: &str, data: &[u8], options: &Options, output: &Path) -> Cli
     println!("wrote {}", output.display());
     println!("time       {} (authority's claim)", token.gen_time()?);
     report(&verified);
+    match &revocation {
+        Some((_, revocation)) => report_revocation(revocation, true),
+        None if options.no_ocsp => println!("revocation  skipped (--no-ocsp)"),
+        None => println!("revocation  none stored: the certificate names no responder"),
+    }
     Ok(())
 }
 
@@ -313,8 +344,23 @@ fn verify(options: &Options) -> CliResult {
     );
     println!("the token covers the file and matches the plaintext copy");
     let verified = plico_core::verify(opened.token.der(), &roots);
+    let mut revocation_ok = true;
     match &verified {
-        Ok(verified) => report(verified),
+        Ok(verified) => {
+            report(verified);
+            match &opened.ocsp {
+                None => println!(
+                    "revocation  none stored; `plico upgrade` can add it while the responder still answers"
+                ),
+                Some(answer) => match verified.check_revocation(answer) {
+                    Ok(revocation) => report_revocation(&revocation, false),
+                    Err(error) => {
+                        revocation_ok = false;
+                        println!("revocation  NOT verified: {error}");
+                    }
+                },
+            }
+        }
         Err(error) => println!("signature  NOT verified: {error}"),
     }
 
@@ -326,7 +372,108 @@ fn verify(options: &Options) -> CliResult {
     }
     // The file is still handed over above, but the exit status says whether the
     // authority could be trusted.
-    verified.map(|_| ()).map_err(Into::into)
+    verified.map_err(Box::<dyn Error>::from)?;
+    if !revocation_ok {
+        return Err("the stored revocation answer did not check out".into());
+    }
+    Ok(())
+}
+
+/// Asks the issuer's responder about the signer certificate again and keeps
+/// the newer answer. Works on the clear part of the bundle: no password.
+fn upgrade(options: &Options) -> CliResult {
+    let path = options.input.as_deref().ok_or("a bundle is required")?;
+    let roots = load_roots(options.ca.as_deref())?;
+    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let evidence = plico_core::bundled_evidence(&bytes)?;
+    let verified = plico_core::verify(&evidence.token, &roots)?;
+    report(&verified);
+
+    let Some((answer, fresh)) = fetch_revocation(&verified)? else {
+        return Err("the signer certificate names no OCSP responder".into());
+    };
+    if let Some(old) = &evidence.ocsp {
+        let old = verified.check_revocation(old)?;
+        if fresh.this_update <= old.this_update {
+            println!("revocation  the responder has nothing newer than what is stored");
+            report_revocation(&old, false);
+            return Ok(());
+        }
+    }
+
+    let upgraded = plico_core::replace_ocsp(&bytes, &answer)?;
+    let mut temporary = temporary_beside(path)?;
+    io::Write::write_all(temporary.as_file_mut(), &upgraded)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist(path)
+        .map_err(|e| format!("cannot replace {}: {}", path.display(), e.error))?;
+    println!("updated {}", path.display());
+    report_revocation(&fresh, true);
+    Ok(())
+}
+
+/// Asks the responder and checks its answer. `None` when the certificate names
+/// no responder.
+fn fetch_revocation(verified: &plico_core::Verified) -> Result<Option<Fetched>, Box<dyn Error>> {
+    let Some(query) = verified.ocsp_query()? else {
+        return Ok(None);
+    };
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .build()
+        .into();
+    let answer = agent
+        .post(&query.url)
+        .header("Content-Type", "application/ocsp-request")
+        .send(&query.body[..])
+        .and_then(|mut reply| {
+            reply
+                .body_mut()
+                .with_config()
+                .limit(MAX_OCSP_REPLY)
+                .read_to_vec()
+        })
+        .map_err(|e| {
+            format!(
+                "cannot get revocation data from {}: {e} (--no-ocsp skips it)",
+                query.url
+            )
+        })?;
+    let revocation = verified.check_revocation(&answer)?;
+    Ok(Some((answer, revocation)))
+}
+
+fn report_revocation(revocation: &plico_core::Revocation, fresh: bool) {
+    println!(
+        "revocation  certificate was good as of {} (answer produced {}{})",
+        revocation.this_update,
+        revocation.produced_at,
+        if fresh { ", just fetched" } else { "" },
+    );
+    if revocation.covers_stamp {
+        println!(
+            "            produced {} after the stamp, so it covers the stamp",
+            span(revocation.seconds_after_stamp)
+        );
+    } else {
+        println!(
+            "            but that is {} BEFORE the stamp (the responder serves cached answers),",
+            span(-revocation.seconds_after_stamp)
+        );
+        println!(
+            "            so it does not yet prove anything about the stamp: run `plico upgrade` later"
+        );
+    }
+}
+
+fn span(seconds: i64) -> String {
+    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60);
+    if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else {
+        format!("{minutes} min")
+    }
 }
 
 fn request_token(request: &TimestampRequest, url: &str) -> Result<TimestampToken, Box<dyn Error>> {

@@ -43,6 +43,12 @@ const EKU_TIME_STAMPING: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x0
 pub struct Verified {
     /// The signer certificate's subject, as the certificate states it.
     pub signer: String,
+    /// What the revocation check needs, taken from the verified path.
+    pub(crate) serial: x509_cert::serial_number::SerialNumber,
+    pub(crate) issuer_name: x509_cert::name::Name,
+    pub(crate) issuer_key: x509_cert::spki::SubjectPublicKeyInfoOwned,
+    pub(crate) gen_time: std::time::Duration,
+    pub(crate) ocsp_url: Option<String>,
 }
 
 fn fail(why: &'static str) -> Error {
@@ -149,7 +155,7 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
         .filter_map(|root| anchor_from_trusted_cert(root).ok())
         .collect();
     let time = UnixTime::since_unix_epoch(info.gen_time.to_unix_duration());
-    signer
+    let path = signer
         .verify_for_usage(
             ALL_VERIFICATION_ALGS,
             &anchors,
@@ -163,8 +169,19 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
         )
         .map_err(|_| fail("the certificate chain is not trusted for time stamping at that time"))?;
 
+    // The issuer's key comes from the verified path, not from whatever the
+    // token embeds under a matching name.
+    let issuer_key =
+        x509_cert::spki::SubjectPublicKeyInfoOwned::from_der(path.issuer_spki().as_ref())
+            .map_err(|_| fail("cannot read the issuer's key"))?;
+    let signer_cert = &embedded[signer_index];
     Ok(Verified {
-        signer: embedded[signer_index].tbs_certificate.subject.to_string(),
+        signer: signer_cert.tbs_certificate.subject.to_string(),
+        serial: signer_cert.tbs_certificate.serial_number.clone(),
+        issuer_name: signer_cert.tbs_certificate.issuer.clone(),
+        issuer_key,
+        gen_time: info.gen_time.to_unix_duration(),
+        ocsp_url: crate::ocsp::ocsp_url(signer_cert),
     })
 }
 

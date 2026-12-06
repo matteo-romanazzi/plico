@@ -6,12 +6,14 @@
 //! [`TimestampRequest::to_der`] to an authority and hand the reply to
 //! [`TimestampRequest::accept`].
 //!
-//! [`verify`] checks the authority's signature and certificate chain. It does
-//! not check revocation.
+//! [`verify`] checks the authority's signature and certificate chain.
+//! [`Verified::check_revocation`] checks an OCSP answer for the signer
+//! certificate; it may predate the stamp, see [`Revocation::covers_stamp`].
 
 mod asic;
 mod bundle;
 mod error;
+mod ocsp;
 mod random;
 mod seal;
 mod sha256;
@@ -19,6 +21,7 @@ mod timestamp;
 mod verify;
 
 pub use error::Error;
+pub use ocsp::{OcspQuery, Revocation};
 pub use timestamp::{TimestampRequest, TimestampToken};
 pub use verify::{Verified, verify};
 
@@ -39,6 +42,9 @@ pub struct Opened {
     pub data: zeroize::Zeroizing<Vec<u8>>,
     /// The token, checked to cover `data`, with its signature not yet checked: call [`verify`].
     pub token: TimestampToken,
+    /// The stored OCSP response for the signer certificate, if any. Not checked
+    /// here: see [`Verified::check_revocation`].
+    pub ocsp: Option<Vec<u8>>,
 }
 
 /// Packs `data` and its token as an ASiC-S container, encrypts it, and bundles
@@ -48,6 +54,7 @@ pub fn seal(
     name: &str,
     data: &[u8],
     token: &TimestampToken,
+    ocsp: Option<&[u8]>,
     password: &str,
 ) -> Result<Vec<u8>, Error> {
     if sha256::hash_bytes(data) != *token.hash() {
@@ -55,13 +62,30 @@ pub fn seal(
     }
     let container = zeroize::Zeroizing::new(asic::write(name, data, token.der())?);
     let sealed = seal::encrypt(&container, password)?;
-    bundle::write(token.der(), &sealed)
+    bundle::write(token.der(), ocsp, &sealed)
 }
 
-/// The plaintext token of a bundle, for checking without the password. Its
-/// hash is not compared with any file here, and its signature is unchecked.
-pub fn bundled_token(bundle: &[u8]) -> Result<Vec<u8>, Error> {
-    Ok(bundle::read(bundle, MAX_SEALED)?.token)
+/// What a bundle holds in the clear, readable without the password.
+pub struct BundleEvidence {
+    /// The token. Its hash is not compared with any file here, and its
+    /// signature is unchecked: call [`verify`].
+    pub token: Vec<u8>,
+    pub ocsp: Option<Vec<u8>>,
+}
+
+pub fn bundled_evidence(bundle: &[u8]) -> Result<BundleEvidence, Error> {
+    let parts = bundle::read(bundle, MAX_SEALED)?;
+    Ok(BundleEvidence {
+        token: parts.token,
+        ocsp: parts.ocsp,
+    })
+}
+
+/// A copy of the bundle with its OCSP response replaced. The encrypted part is
+/// not touched, so no password is needed.
+pub fn replace_ocsp(bundle: &[u8], ocsp: &[u8]) -> Result<Vec<u8>, Error> {
+    let parts = bundle::read(bundle, MAX_SEALED)?;
+    bundle::write(&parts.token, Some(ocsp), &parts.sealed)
 }
 
 /// Decrypts a bundle and checks that its token covers its data and equals the
@@ -80,6 +104,7 @@ pub fn open(bundle: &[u8], password: &str) -> Result<Opened, Error> {
         name: contents.name,
         data: zeroize::Zeroizing::new(contents.data),
         token: TimestampToken::from_der(&contents.token, hash)?,
+        ocsp: parts.ocsp,
     })
 }
 
@@ -91,14 +116,24 @@ mod tests {
     #[test]
     fn seal_and_open_round_trip() {
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
-        let sealed = seal("note.txt", NOTE, &token, "pw").unwrap();
+        let sealed = seal("note.txt", NOTE, &token, Some(b"ocsp"), "pw").unwrap();
         let opened = open(&sealed, "pw").unwrap();
 
         assert_eq!(opened.name, "note.txt");
         assert_eq!(&**opened.data, NOTE);
         assert_eq!(opened.token.der(), token.der());
         assert!(matches!(open(&sealed, "no"), Err(Error::Decrypt)));
-        assert_eq!(bundled_token(&sealed).unwrap(), token.der());
+        let evidence = bundled_evidence(&sealed).unwrap();
+        assert_eq!(evidence.token, token.der());
+        assert_eq!(evidence.ocsp.as_deref(), Some(&b"ocsp"[..]));
+        assert_eq!(opened.ocsp.as_deref(), Some(&b"ocsp"[..]));
+
+        let replaced = replace_ocsp(&sealed, b"newer").unwrap();
+        assert_eq!(
+            bundled_evidence(&replaced).unwrap().ocsp.as_deref(),
+            Some(&b"newer"[..])
+        );
+        assert_eq!(&**open(&replaced, "pw").unwrap().data, NOTE);
     }
 
     #[test]
@@ -106,13 +141,13 @@ mod tests {
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
         let container = asic::write("note.txt", NOTE, token.der()).unwrap();
         let sealed = seal::encrypt(&container, "pw").unwrap();
-        let bundle = bundle::write(b"other token", &sealed).unwrap();
+        let bundle = bundle::write(b"other token", None, &sealed).unwrap();
         assert!(matches!(open(&bundle, "pw"), Err(Error::Container(_))));
     }
 
     #[test]
     fn refuses_a_token_for_other_data() {
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
-        assert!(seal("note.txt", b"changed", &token, "pw").is_err());
+        assert!(seal("note.txt", b"changed", &token, None, "pw").is_err());
     }
 }
