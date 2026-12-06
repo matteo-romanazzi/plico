@@ -3,7 +3,8 @@
 //! The caller sends [`TimestampRequest::to_der`] to a timestamp authority and
 //! hands the reply to [`TimestampRequest::accept`].
 //!
-//! **The authority's signature and certificates are not verified here.** Only
+//! **The authority's signature and certificates are not verified here**; see
+//! `verify.rs`. Only
 //! the reply's status, hash and nonce are checked.
 
 use cms::content_info::ContentInfo;
@@ -159,7 +160,9 @@ fn split_response(response: &[u8]) -> der::Result<(u8, Option<&[u8]>)> {
     reader.finish((status, token))
 }
 
-fn token_info(token: &[u8]) -> der::Result<TstInfo> {
+/// The CMS structure of a token and the DER of its `TSTInfo`, which is what the
+/// authority signed.
+pub(crate) fn signed_parts(token: &[u8]) -> der::Result<(SignedData, Vec<u8>)> {
     let unexpected = || der::Error::from(der::ErrorKind::Failed);
 
     let content = ContentInfo::from_der(token)?;
@@ -175,10 +178,15 @@ fn token_info(token: &[u8]) -> der::Result<TstInfo> {
     let encapsulated: OctetString = signed
         .encap_content_info
         .econtent
+        .clone()
         .ok_or_else(unexpected)?
         .decode_as()?;
 
-    TstInfo::from_der(encapsulated.as_bytes())
+    Ok((signed, encapsulated.as_bytes().to_vec()))
+}
+
+pub(crate) fn token_info(token: &[u8]) -> der::Result<TstInfo> {
+    TstInfo::from_der(&signed_parts(token)?.1)
 }
 
 #[cfg(test)]

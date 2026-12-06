@@ -1,24 +1,31 @@
-//! Plico: timestamps a file with RFC 3161, packs it as an ASiC-S container
-//! and encrypts it with age. Every artifact is an existing standard format.
+//! Plico: timestamps a file with RFC 3161, packs it as an ASiC-S container,
+//! encrypts it with age and bundles it with a plaintext copy of the token. Every part is an existing
+//! standard format.
 //!
 //! The functions here do no network or file I/O. Send
 //! [`TimestampRequest::to_der`] to an authority and hand the reply to
 //! [`TimestampRequest::accept`].
 //!
-//! **The authority's signature and certificates are not verified.**
+//! [`verify`] checks the authority's signature and certificate chain. It does
+//! not check revocation.
 
 mod asic;
+mod bundle;
 mod error;
 mod random;
 mod seal;
 mod sha256;
 mod timestamp;
+mod verify;
 
 pub use error::Error;
 pub use timestamp::{TimestampRequest, TimestampToken};
+pub use verify::{Verified, verify};
 
 /// Largest data object `open` accepts.
 const MAX_DATA: u64 = 1 << 30;
+/// Largest sealed container `open` accepts: the data plus encryption and zip overhead.
+const MAX_SEALED: u64 = MAX_DATA + (1 << 20);
 
 /// SHA-256 of the file's exact bytes, which is what the authority stamps.
 pub fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -30,11 +37,13 @@ pub struct Opened {
     /// The data object's name, as stored. Do not trust it as a path.
     pub name: String,
     pub data: zeroize::Zeroizing<Vec<u8>>,
-    /// The token, checked to cover `data`, with its signature unverified.
+    /// The token, checked to cover `data`, with its signature not yet checked: call [`verify`].
     pub token: TimestampToken,
 }
 
-/// Packs `data` and its token as an ASiC-S container and encrypts it.
+/// Packs `data` and its token as an ASiC-S container, encrypts it, and bundles
+/// it with a plaintext copy of the token. Anyone holding the bundle can read
+/// the token, and so the file's SHA-256, without the password.
 pub fn seal(
     name: &str,
     data: &[u8],
@@ -45,13 +54,27 @@ pub fn seal(
         return Err(Error::Timestamp("token covers a different file"));
     }
     let container = zeroize::Zeroizing::new(asic::write(name, data, token.der())?);
-    seal::encrypt(&container, password)
+    let sealed = seal::encrypt(&container, password)?;
+    bundle::write(token.der(), &sealed)
 }
 
-/// Decrypts a container and checks that its token covers its data.
-pub fn open(sealed: &[u8], password: &str) -> Result<Opened, Error> {
-    let container = seal::decrypt(sealed, password)?;
+/// The plaintext token of a bundle, for checking without the password. Its
+/// hash is not compared with any file here, and its signature is unchecked.
+pub fn bundled_token(bundle: &[u8]) -> Result<Vec<u8>, Error> {
+    Ok(bundle::read(bundle, MAX_SEALED)?.token)
+}
+
+/// Decrypts a bundle and checks that its token covers its data and equals the
+/// plaintext copy.
+pub fn open(bundle: &[u8], password: &str) -> Result<Opened, Error> {
+    let parts = bundle::read(bundle, MAX_SEALED)?;
+    let container = seal::decrypt(&parts.sealed, password)?;
     let contents = asic::read(&container, MAX_DATA)?;
+    if contents.token != parts.token {
+        return Err(Error::Container(
+            "the plaintext token differs from the sealed one",
+        ));
+    }
     let hash = sha256::hash_bytes(&contents.data);
     Ok(Opened {
         name: contents.name,
@@ -75,6 +98,16 @@ mod tests {
         assert_eq!(&**opened.data, NOTE);
         assert_eq!(opened.token.der(), token.der());
         assert!(matches!(open(&sealed, "no"), Err(Error::Decrypt)));
+        assert_eq!(bundled_token(&sealed).unwrap(), token.der());
+    }
+
+    #[test]
+    fn rejects_a_swapped_plaintext_token() {
+        let token = recorded_request().accept(NOTE_REPLY).unwrap();
+        let container = asic::write("note.txt", NOTE, token.der()).unwrap();
+        let sealed = seal::encrypt(&container, "pw").unwrap();
+        let bundle = bundle::write(b"other token", &sealed).unwrap();
+        assert!(matches!(open(&bundle, "pw"), Err(Error::Container(_))));
     }
 
     #[test]

@@ -17,3 +17,5 @@ x509-tsp = "0.1"
 cms = "0.2"
 der = "0.7"
 x509-cert = "0.2"
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "alloc", "std"] }
+rustls-pki-types = "1"

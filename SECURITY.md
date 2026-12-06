@@ -19,4 +19,4 @@ Only the latest commit on `main`.
 ## Already known
 
 The limitations listed in the [README](README.md#known-limitations) are known,
-including that timestamp signatures are not verified by the tool.
+including that certificate revocation is not checked.

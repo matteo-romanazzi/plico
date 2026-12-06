@@ -7,6 +7,8 @@ pub enum Error {
     Random,
     /// The timestamp request, reply or token is unusable.
     Timestamp(&'static str),
+    /// The authority's signature or certificate chain does not check out.
+    Signature(&'static str),
     /// The ASiC-S container is malformed or unsupported.
     Container(&'static str),
     /// Encryption failed.
@@ -20,6 +22,7 @@ impl fmt::Display for Error {
         match self {
             Error::Random => f.write_str("the system random generator failed"),
             Error::Timestamp(why) => write!(f, "timestamp: {why}"),
+            Error::Signature(why) => write!(f, "signature: {why}"),
             Error::Container(why) => write!(f, "container: {why}"),
             Error::Encrypt => f.write_str("encryption failed"),
             Error::Decrypt => f.write_str("wrong password, or not an age file"),
