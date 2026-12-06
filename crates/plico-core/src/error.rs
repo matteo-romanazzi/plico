@@ -37,3 +37,12 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// The reason inside a signature or revocation error, for tests.
+#[cfg(test)]
+pub(crate) fn why<T: fmt::Debug>(result: Result<T, Error>) -> &'static str {
+    match result {
+        Err(Error::Signature(why) | Error::Revocation(why)) => why,
+        other => panic!("expected a signature or revocation error, got {other:?}"),
+    }
+}

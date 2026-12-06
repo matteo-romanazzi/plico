@@ -263,12 +263,7 @@ mod tests {
             .to_vec()
     }
 
-    fn message(result: Result<Verified, Error>) -> &'static str {
-        match result {
-            Err(Error::Signature(why)) => why,
-            other => panic!("expected a signature error, got {other:?}"),
-        }
-    }
+    use crate::error::why as message;
 
     /// Flips one bit of the first occurrence of `needle` inside `token`.
     fn flip(token: &[u8], needle: &[u8]) -> Vec<u8> {
@@ -382,16 +377,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            message_of(verified.check_revocation(include_bytes!("fixtures/certum.ocsp"))),
+            message(verified.check_revocation(include_bytes!("fixtures/certum.ocsp"))),
             "the responder does not know the certificate"
         );
-    }
-
-    fn message_of(result: Result<crate::Revocation, Error>) -> &'static str {
-        match result {
-            Err(Error::Revocation(why)) => why,
-            other => panic!("expected a revocation error, got {other:?}"),
-        }
     }
 
     #[test]

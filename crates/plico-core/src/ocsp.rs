@@ -323,12 +323,7 @@ mod tests {
         verify(TOKEN, &[ROOT.to_vec()]).unwrap()
     }
 
-    fn message(result: Result<Revocation, Error>) -> &'static str {
-        match result {
-            Err(Error::Revocation(why)) => why,
-            other => panic!("expected a revocation error, got {other:?}"),
-        }
-    }
+    use crate::error::why as message;
 
     #[test]
     fn the_request_matches_what_openssl_sends() {

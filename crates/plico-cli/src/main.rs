@@ -289,9 +289,7 @@ fn stamp_bytes(name: &str, data: &[u8], options: &Options, output: &Path) -> Cli
     let ocsp = revocation.as_ref().map(|(bytes, _)| bytes.as_slice());
     let sealed = plico_core::seal(name, data, &token, ocsp, &password)?;
 
-    let mut temporary = temporary_beside(output)?;
-    io::Write::write_all(temporary.as_file_mut(), &sealed)?;
-    persist_new(temporary, output)?;
+    write_file(output, &sealed, false)?;
 
     println!("wrote {}", output.display());
     println!("time       {} (authority's claim)", token.gen_time()?);
@@ -419,9 +417,7 @@ fn verify(options: &Options) -> CliResult {
     }
 
     if let Some(path) = &options.extract {
-        let mut temporary = temporary_beside(path)?;
-        io::Write::write_all(temporary.as_file_mut(), &opened.data)?;
-        persist_new(temporary, path)?;
+        write_file(path, &opened.data, false)?;
         println!("extracted {}", path.display());
     }
     // The file is still handed over above, but the exit status says whether the
@@ -456,12 +452,7 @@ fn upgrade(options: &Options) -> CliResult {
     }
 
     let upgraded = plico_core::replace_ocsp(&bytes, &answer)?;
-    let mut temporary = temporary_beside(path)?;
-    io::Write::write_all(temporary.as_file_mut(), &upgraded)?;
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist(path)
-        .map_err(|e| format!("cannot replace {}: {}", path.display(), e.error))?;
+    write_file(path, &upgraded, true)?;
     println!("updated {}", path.display());
     report_revocation(&fresh, true);
     Ok(())
@@ -553,19 +544,22 @@ fn refuse_existing(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn temporary_beside(target: &Path) -> io::Result<NamedTempFile> {
+/// Writes through a temporary file beside the target, so a failure leaves no
+/// half-written file. Refuses to replace an existing file unless told to.
+fn write_file(target: &Path, bytes: &[u8], replace: bool) -> CliResult {
     let directory = match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
-        _ => PathBuf::from("."),
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
     };
-    NamedTempFile::new_in(directory)
-}
-
-fn persist_new(temporary: NamedTempFile, target: &Path) -> CliResult {
+    let mut temporary = NamedTempFile::new_in(directory)?;
+    io::Write::write_all(temporary.as_file_mut(), bytes)?;
     temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(target)
-        .map_err(|error| format!("cannot write {}: {}", target.display(), error.error))?;
+    let persisted = if replace {
+        temporary.persist(target)
+    } else {
+        temporary.persist_noclobber(target)
+    };
+    persisted.map_err(|e| format!("cannot write {}: {}", target.display(), e.error))?;
     Ok(())
 }
 
