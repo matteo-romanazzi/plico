@@ -39,13 +39,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           $exe = Resolve-Path "target/$env:TARGET/release/plico.exe"
-          $work = New-Item -ItemType Directory "$env:RUNNER_TEMP/smoke"
           & $exe --help
-          'smoke-test password' | & $exe create README.md "$work/readme.plico" --user ci
-          'smoke-test password' | & $exe extract "$work/readme.plico" "$work/readme.md"
-          if ((Get-FileHash README.md).Hash -ne (Get-FileHash "$work/readme.md").Hash) {
-            throw 'extracted file differs from the input'
-          }
       - name: Package
         run: |
           $ErrorActionPreference = 'Stop'

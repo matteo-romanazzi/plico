@@ -3,18 +3,16 @@ name = "plico-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Password-protected, tamper-evident record container with RFC 3161 timestamps"
+description = "Timestamps a file with RFC 3161, packs it as an ASiC-S container and encrypts it with age"
 readme = "../../README.md"
 publish = false
 
 [dependencies]
+age = "0.11"
 sha2 = "0.11"
-serde = { version = "1", features = ["derive"] }
 rand = "0.10"
-chacha20poly1305 = { version = "0.11", features = ["getrandom"] }
-argon2 = "0.6"
-serde_bytes = "0.11.19"
-cbor4ii = { version = "1.2", features = ["serde1"] }
+zeroize = "1"
+zip = { version = "9", default-features = false }
 x509-tsp = "0.1"
 cms = "0.2"
 der = "0.7"

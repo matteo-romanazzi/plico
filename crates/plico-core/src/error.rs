@@ -1,0 +1,30 @@
+use std::fmt;
+
+/// Everything that can go wrong, without leaking secrets.
+#[derive(Debug)]
+pub enum Error {
+    /// The system random generator failed.
+    Random,
+    /// The timestamp request, reply or token is unusable.
+    Timestamp(&'static str),
+    /// The ASiC-S container is malformed or unsupported.
+    Container(&'static str),
+    /// Encryption failed.
+    Encrypt,
+    /// The password is wrong or the file is not a valid age file.
+    Decrypt,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Random => f.write_str("the system random generator failed"),
+            Error::Timestamp(why) => write!(f, "timestamp: {why}"),
+            Error::Container(why) => write!(f, "container: {why}"),
+            Error::Encrypt => f.write_str("encryption failed"),
+            Error::Decrypt => f.write_str("wrong password, or not an age file"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}

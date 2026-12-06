@@ -7,8 +7,9 @@ has not been independently audited.
 
 ## Project
 
-Plico is a work-in-progress, password-protected record container written in
-Rust.
+Plico is a work-in-progress tool that timestamps a file (RFC 3161), packs it as an
+ASiC-S container and encrypts it with age (passphrase). It uses standard formats
+only.
 
 - `crates/plico-core`: the library.
 - `crates/plico-cli`: command-line tool.
@@ -23,6 +24,7 @@ cargo fmt --all -- --check
 
 ## Current state
 
-Records can be created, inspected and extracted. Timestamping (RFC 3161) is a
-work-in-progress feature: tokens can be requested and stored, but their
-signatures are not verified, and it has not been tried against a real authority.
+`plico stamp` and `plico verify` work end to end. Timestamping is
+work-in-progress: the token's status, hash and nonce are checked, but its
+signature and certificate chain are not verified, and it has not been tried
+against a real authority.

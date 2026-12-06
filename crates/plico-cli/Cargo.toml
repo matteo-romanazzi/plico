@@ -16,3 +16,4 @@ plico-core = { path = "../plico-core" }
 rpassword = "7"
 tempfile = "3"
 ureq = "3"
+zeroize = "1.9.2"
