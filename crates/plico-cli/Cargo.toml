@@ -19,3 +19,6 @@ rustls-pki-types = { version = "1", features = ["std"] }
 tempfile = "3"
 ureq = "3"
 zeroize = "1.9.2"
+
+[target."cfg(windows)".dependencies]
+schannel = "0.1"

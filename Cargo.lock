@@ -1014,6 +1014,7 @@ dependencies = [
  "rpassword",
  "rustls-native-certs",
  "rustls-pki-types",
+ "schannel",
  "tempfile",
  "ureq",
  "zeroize",

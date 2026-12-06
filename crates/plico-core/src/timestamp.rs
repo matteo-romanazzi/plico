@@ -9,10 +9,10 @@
 
 use cms::content_info::ContentInfo;
 use cms::signed_data::SignedData;
-use der::asn1::{Int, ObjectIdentifier, OctetString};
-use der::{Decode, Encode, Reader, SliceReader};
+use der::asn1::{Any, Int, ObjectIdentifier, OctetString};
+use der::{Decode, Encode, Reader, SliceReader, Tag, Tagged};
 use x509_cert::spki::AlgorithmIdentifierOwned;
-use x509_tsp::{MessageImprint, TimeStampReq, TspVersion, TstInfo};
+use x509_tsp::{MessageImprint, TimeStampReq, TspVersion};
 
 use crate::Error;
 use crate::random;
@@ -62,7 +62,7 @@ impl TimestampToken {
     /// The time the authority claims, as `YYYY-MM-DDThh:mm:ssZ`. Unverified.
     pub fn gen_time(&self) -> Result<String, Error> {
         let info = token_info(&self.der).map_err(|_| Error::Timestamp("malformed token"))?;
-        Ok(info.gen_time.to_date_time().to_string())
+        Ok(format_time(info.gen_time))
     }
 }
 
@@ -130,9 +130,8 @@ impl TimestampRequest {
     }
 }
 
-fn imprint_matches(info: &TstInfo, hash: &[u8; 32]) -> bool {
-    let imprint = &info.message_imprint;
-    imprint.hash_algorithm.oid == SHA_256 && imprint.hashed_message.as_bytes() == hash
+fn imprint_matches(info: &Tst, hash: &[u8; 32]) -> bool {
+    info.hash_algorithm == SHA_256 && info.hash == hash
 }
 
 /// Splits a response into its status and the token's original bytes.
@@ -185,8 +184,127 @@ pub(crate) fn signed_parts(token: &[u8]) -> der::Result<(SignedData, Vec<u8>)> {
     Ok((signed, encapsulated.as_bytes().to_vec()))
 }
 
-pub(crate) fn token_info(token: &[u8]) -> der::Result<TstInfo> {
-    TstInfo::from_der(&signed_parts(token)?.1)
+/// The parts of a `TSTInfo` we use.
+///
+/// Read by hand because the structure in `x509-tsp` rejects tokens that real
+/// authorities issue: a `genTime` with fractional seconds (Microsoft) and
+/// policy identifiers it cannot decode (Apple). Policy, serial number, accuracy
+/// and the other optional fields are skipped unread.
+pub(crate) struct Tst {
+    pub hash_algorithm: ObjectIdentifier,
+    pub hash: Vec<u8>,
+    pub nonce: Option<Int>,
+    /// Whole seconds since the Unix epoch; fractions are dropped.
+    pub gen_time: std::time::Duration,
+}
+
+pub(crate) fn token_info(token: &[u8]) -> der::Result<Tst> {
+    parse_tst(&signed_parts(token)?.1)
+}
+
+fn parse_tst(bytes: &[u8]) -> der::Result<Tst> {
+    let bad = || der::Error::from(der::ErrorKind::Failed);
+    let mut reader = SliceReader::new(bytes)?;
+
+    let tst = reader.sequence(|fields| {
+        fields.tlv_bytes()?; // version
+        fields.tlv_bytes()?; // policy
+        let imprint = MessageImprint::from_der(fields.tlv_bytes()?)?;
+        fields.tlv_bytes()?; // serial number
+        let time = Any::from_der(fields.tlv_bytes()?)?;
+        if time.tag() != Tag::GeneralizedTime {
+            return Err(bad());
+        }
+        let gen_time = parse_gen_time(time.value()).ok_or_else(bad)?;
+
+        // Optional fields. Only an INTEGER at this level is the nonce:
+        // accuracy is a SEQUENCE and ordering a BOOLEAN.
+        let mut nonce = None;
+        while !fields.is_finished() {
+            let field = Any::decode(fields)?;
+            if field.tag() == Tag::Integer {
+                nonce = Some(field.decode_as::<Int>()?);
+            }
+        }
+        Ok(Tst {
+            hash_algorithm: imprint.hash_algorithm.oid,
+            hash: imprint.hashed_message.as_bytes().to_vec(),
+            nonce,
+            gen_time,
+        })
+    })?;
+    reader.finish(tst)
+}
+
+/// `YYYYMMDDHHMMSS[.fraction]Z`, as RFC 3161 allows, to whole seconds.
+fn parse_gen_time(text: &[u8]) -> Option<std::time::Duration> {
+    let text = text.strip_suffix(b"Z")?;
+    let (whole, fraction) = match text.iter().position(|&b| b == b'.') {
+        Some(at) => (&text[..at], Some(&text[at + 1..])),
+        None => (text, None),
+    };
+    if whole.len() != 14 || !whole.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    if fraction.is_some_and(|f| f.is_empty() || !f.iter().all(u8::is_ascii_digit)) {
+        return None;
+    }
+    let number = |from: usize, to: usize| -> i64 {
+        whole[from..to]
+            .iter()
+            .fold(0, |total, digit| total * 10 + i64::from(digit - b'0'))
+    };
+    let (year, month, day) = (number(0, 4), number(4, 6), number(6, 8));
+    let (hour, minute, second) = (number(8, 10), number(10, 12), number(12, 14));
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
+    u64::try_from(seconds)
+        .ok()
+        .map(std::time::Duration::from_secs)
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// `YYYY-MM-DDThh:mm:ssZ`.
+pub(crate) fn format_time(time: std::time::Duration) -> String {
+    let seconds = time.as_secs() as i64;
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 #[cfg(test)]
@@ -215,6 +333,38 @@ pub(crate) mod tests {
         let ours = TimeStampReq::from_der(&der).unwrap();
         assert_eq!(ours.nonce, query.nonce);
         assert!(ours.cert_req);
+    }
+
+    #[test]
+    fn reads_times_with_fractions_and_formats_them() {
+        let at = |text: &str| parse_gen_time(text.as_bytes()).map(format_time);
+        assert_eq!(
+            at("20261206194713Z").as_deref(),
+            Some("2026-12-06T19:47:13Z")
+        );
+        // Microsoft sends fractions; they are dropped, not rounded.
+        assert_eq!(
+            at("20261206194713.9876543Z").as_deref(),
+            Some("2026-12-06T19:47:13Z")
+        );
+        assert_eq!(
+            at("20240229235959Z").as_deref(),
+            Some("2024-02-29T23:59:59Z")
+        );
+        assert_eq!(
+            at("19700101000000Z").as_deref(),
+            Some("1970-01-01T00:00:00Z")
+        );
+        for bad in [
+            "20261206194713",
+            "2026120619471Z",
+            "20261306194713Z",
+            "20261206194713.Z",
+            "20261206194713+0100",
+            "2026120619471xZ",
+        ] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
     }
 
     #[test]

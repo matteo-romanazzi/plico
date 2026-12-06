@@ -93,7 +93,7 @@ If the authority's certificate chain needs intermediates, add
   states**, not today, so tokens stay checkable after the authority's
   certificate expires.
 
-Roots come from your operating system's trust store, or only from the
+Roots come from your operating system's trust store (on Windows also the machine-wide and auto-updated stores), or only from the
 certificates in `--ca <file>` (PEM or DER) if you give it, which is how a
 private authority is trusted. `stamp` writes nothing if the reply does not check
 out. `verify` still extracts with `--extract`, but exits with an error.
@@ -120,15 +120,36 @@ plico upgrade note.txt.plico
 later (no password needed). It asks again and keeps the newer answer, and says
 when one finally covers the stamp. `--no-ocsp` skips the step.
 
-Covered: the **signer certificate** only. Not covered: the intermediates above it,
-delegated OCSP responders, the ESS `signingCertificateV2` binding, and whether
+Covered: the **signer certificate** only. Answers signed by the issuer or by a
+responder certificate it issued are accepted. Not covered: the intermediates
+above it, the ESS `signingCertificateV2` binding, and whether
 the authority is a **qualified** one under eIDAS. A trusted root does not make a
 stamp legally qualified. The time is the authority's claim.
 
+## Authorities tried
+
+Tried on 2026-12-06 with a throwaway file (only its SHA-256 was sent). This is
+what happened, not an endorsement, and authorities change.
+
+| Authority | Signature | Revocation answer |
+|---|---|---|
+| DigiCert `timestamp.digicert.com` | verified (RSA) | stored; cached, predates the stamp |
+| Sectigo `timestamp.sectigo.com` (also served at Entrust's address) | verified | stored; cached, predates the stamp |
+| GlobalSign `timestamp.globalsign.com/tsa/r6advanced1` | verified | stored, delegated responder; predates the stamp |
+| SSL.com `ts.ssl.com` | verified (ECDSA) | none: the certificate names no responder |
+| Microsoft `timestamp.acs.microsoft.com` | verified | none: the certificate names no responder |
+| Certum `time.certum.pl` | verified | not stored: Certum's responder answers "unknown" for its own certificate (OpenSSL gets the same) |
+| Apple `timestamp.apple.com/ts01` | **refused**: signs with SHA-1 | n/a |
+| FreeTSA `freetsa.org/tsr` | **refused**: ECDSA with SHA-512 is not supported by our crypto backend | n/a |
+
+None of these is a qualified authority. Apple and FreeTSA are refused with a
+specific message, not a generic failure.
+
 ## Known limitations
 
-- Revocation: only the signer certificate, and only with answers the issuer
-  itself signed. A cached answer may predate the stamp until `plico upgrade`.
+- Revocation: only the signer certificate. A cached answer may predate the
+  stamp until `plico upgrade`. Authorities without an OCSP address, or whose
+  responder does not know them, leave no revocation evidence.
   Nothing is re-timestamped, so the stored answer's own signature will age.
 - One file per container, held in memory (1 GiB limit when opening).
 - The salted commitment, batching, renewal and a second time source from the

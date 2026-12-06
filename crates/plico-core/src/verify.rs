@@ -32,6 +32,7 @@ const TST_INFO: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.
 const SKI_EXTENSION: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.14");
 const EXTENDED_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
 const ID_KP_TIME_STAMPING: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.3.8");
+const SHA_1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
 const SHA_256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
 const SHA_384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
 const SHA_512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
@@ -92,6 +93,11 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
         SHA_256 => Sha256::digest(&tst_info).to_vec(),
         SHA_384 => Sha384::digest(&tst_info).to_vec(),
         SHA_512 => Sha512::digest(&tst_info).to_vec(),
+        SHA_1 => {
+            return Err(fail(
+                "the authority signs with SHA-1, which is not accepted",
+            ));
+        }
         _ => return Err(fail("unsupported digest algorithm")),
     };
     if digest.as_bytes() != expected.as_slice() {
@@ -138,7 +144,9 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
             .verify_signature(*alg, &signed_bytes, signature)
             .is_ok()
     }) {
-        return Err(fail("the signature does not verify"));
+        return Err(fail(unsupported_or_invalid(
+            &signer_info.signature_algorithm.oid,
+        )));
     }
 
     check_signer_usage(&embedded[signer_index])?;
@@ -154,7 +162,7 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
         .iter()
         .filter_map(|root| anchor_from_trusted_cert(root).ok())
         .collect();
-    let time = UnixTime::since_unix_epoch(info.gen_time.to_unix_duration());
+    let time = UnixTime::since_unix_epoch(info.gen_time);
     let path = signer
         .verify_for_usage(
             ALL_VERIFICATION_ALGS,
@@ -180,7 +188,7 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
         serial: signer_cert.tbs_certificate.serial_number.clone(),
         issuer_name: signer_cert.tbs_certificate.issuer.clone(),
         issuer_key,
-        gen_time: info.gen_time.to_unix_duration(),
+        gen_time: info.gen_time,
         ocsp_url: crate::ocsp::ocsp_url(signer_cert),
     })
 }
@@ -203,6 +211,20 @@ fn check_signer_usage(certificate: &Certificate) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+/// Signature algorithms the crypto backend (`ring`) cannot check. Saying so
+/// beats reporting a forgery.
+fn unsupported_or_invalid(algorithm: &ObjectIdentifier) -> &'static str {
+    match algorithm.to_string().as_str() {
+        // ecdsa-with-SHA512
+        "1.2.840.10045.4.3.4" => "unsupported signature algorithm: ECDSA with SHA-512",
+        // ecdsa-with-SHA1, sha1WithRSAEncryption
+        "1.2.840.10045.4.1" | "1.2.840.113549.1.1.5" => {
+            "the authority signs with SHA-1, which is not accepted"
+        }
+        _ => "the signature does not verify",
+    }
 }
 
 fn names_signer(certificate: &Certificate, sid: &SignerIdentifier) -> bool {
@@ -318,6 +340,70 @@ mod tests {
         assert_eq!(
             message(verify(&changed, &[DIGICERT_ROOT.to_vec()])),
             "the signature does not verify"
+        );
+    }
+
+    // Tokens kept from other public authorities, which differ from DigiCert's
+    // in ways that broke earlier versions of this code.
+
+    #[test]
+    fn microsoft_tokens_have_fractional_seconds_in_gen_time() {
+        let verified = verify(
+            include_bytes!("fixtures/microsoft.tst"),
+            &[include_bytes!("fixtures/microsoft-root.der").to_vec()],
+        )
+        .unwrap();
+        assert!(verified.signer.contains("Microsoft"));
+    }
+
+    #[test]
+    fn a_delegated_ocsp_responder_is_accepted() {
+        let verified = verify(
+            include_bytes!("fixtures/globalsign.tst"),
+            &[include_bytes!("fixtures/globalsign-root.der").to_vec()],
+        )
+        .unwrap();
+        let revocation = verified
+            .check_revocation(include_bytes!("fixtures/globalsign.ocsp"))
+            .unwrap();
+        assert!(!revocation.produced_at.is_empty());
+        // Signed by the responder certificate, so changing it must fail.
+        let mut changed = include_bytes!("fixtures/globalsign.ocsp").to_vec();
+        let at = changed.len() / 2;
+        changed[at] ^= 1;
+        assert!(verified.check_revocation(&changed).is_err());
+    }
+
+    #[test]
+    fn a_responder_that_does_not_know_the_certificate_is_reported() {
+        let verified = verify(
+            include_bytes!("fixtures/certum.tst"),
+            &[include_bytes!("fixtures/certum-root.der").to_vec()],
+        )
+        .unwrap();
+        assert_eq!(
+            message_of(verified.check_revocation(include_bytes!("fixtures/certum.ocsp"))),
+            "the responder does not know the certificate"
+        );
+    }
+
+    fn message_of(result: Result<crate::Revocation, Error>) -> &'static str {
+        match result {
+            Err(Error::Revocation(why)) => why,
+            other => panic!("expected a revocation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sha1_and_unsupported_signatures_are_named_not_called_forgeries() {
+        let roots = [DIGICERT_ROOT.to_vec()];
+        assert_eq!(
+            message(verify(include_bytes!("fixtures/apple.tst"), &roots)),
+            "the authority signs with SHA-1, which is not accepted"
+        );
+        assert_eq!(
+            message(verify(include_bytes!("fixtures/freetsa.tst"), &roots)),
+            "unsupported signature algorithm: ECDSA with SHA-512"
         );
     }
 

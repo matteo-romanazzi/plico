@@ -146,10 +146,14 @@ fn load_roots(ca: Option<&Path>) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
 
     let Some(path) = ca else {
         let loaded = rustls_native_certs::load_native_certs();
-        if loaded.certs.is_empty() {
+        let mut roots: Vec<Vec<u8>> = loaded.certs.iter().map(|c| c.as_ref().to_vec()).collect();
+        roots.extend(more_windows_roots());
+        roots.sort();
+        roots.dedup();
+        if roots.is_empty() {
             return Err("no operating system roots found; give --ca <roots.pem>".into());
         }
-        return Ok(loaded.certs.iter().map(|c| c.as_ref().to_vec()).collect());
+        return Ok(roots);
     };
 
     let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -166,6 +170,34 @@ fn load_roots(ca: Option<&Path>) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
         return Err(format!("no certificates in {}", path.display()).into());
     }
     Ok(roots)
+}
+
+/// The usual loader misses roots that Windows keeps in the machine-wide store
+/// and in its auto-updated third-party store (Microsoft's own time-stamping
+/// root is one).
+#[cfg(windows)]
+fn more_windows_roots() -> Vec<Vec<u8>> {
+    use schannel::cert_store::CertStore;
+
+    [
+        CertStore::open_local_machine("ROOT"),
+        CertStore::open_local_machine("AuthRoot"),
+        CertStore::open_current_user("AuthRoot"),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|store| {
+        store
+            .certs()
+            .map(|cert| cert.to_der().to_vec())
+            .collect::<Vec<_>>()
+    })
+    .collect()
+}
+
+#[cfg(not(windows))]
+fn more_windows_roots() -> Vec<Vec<u8>> {
+    Vec::new()
 }
 
 fn report(verified: &plico_core::Verified) {
@@ -232,10 +264,27 @@ fn stamp_bytes(name: &str, data: &[u8], options: &Options, output: &Path) -> Cli
     // Nothing is written for a token that does not check out.
     let verified = plico_core::verify(token.der(), &roots)
         .map_err(|e| format!("the authority's reply was refused: {e} (see --ca)"))?;
+    // A revoked certificate stops the stamp. Any other trouble with revocation
+    // is reported and the stamp goes ahead: it stays valid, and `upgrade` can
+    // add the answer later.
+    let mut revocation_note = None;
     let revocation = if options.no_ocsp {
         None
     } else {
-        fetch_revocation(&verified)?
+        match fetch_revocation(&verified) {
+            Ok(fetched) => fetched,
+            Err(error)
+                if error
+                    .downcast_ref::<plico_core::Error>()
+                    .is_some_and(|e| matches!(e, plico_core::Error::Revoked)) =>
+            {
+                return Err(error);
+            }
+            Err(error) => {
+                revocation_note = Some(error.to_string());
+                None
+            }
+        }
     };
     let ocsp = revocation.as_ref().map(|(bytes, _)| bytes.as_slice());
     let sealed = plico_core::seal(name, data, &token, ocsp, &password)?;
@@ -250,6 +299,11 @@ fn stamp_bytes(name: &str, data: &[u8], options: &Options, output: &Path) -> Cli
     match &revocation {
         Some((_, revocation)) => report_revocation(revocation, true),
         None if options.no_ocsp => println!("revocation  skipped (--no-ocsp)"),
+        None if revocation_note.is_some() => println!(
+            "revocation  NOT stored: {}
+            the stamp is still valid; try `plico upgrade` later",
+            revocation_note.as_deref().unwrap_or_default()
+        ),
         None => println!("revocation  none stored: the certificate names no responder"),
     }
     Ok(())

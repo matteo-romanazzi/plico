@@ -9,6 +9,8 @@ pub enum Error {
     Timestamp(&'static str),
     /// The authority's signature or certificate chain does not check out.
     Signature(&'static str),
+    /// The issuer says the certificate is revoked.
+    Revoked,
     /// The revocation answer is missing, invalid or says the certificate is bad.
     Revocation(&'static str),
     /// The ASiC-S container is malformed or unsupported.
@@ -25,6 +27,7 @@ impl fmt::Display for Error {
             Error::Random => f.write_str("the system random generator failed"),
             Error::Timestamp(why) => write!(f, "timestamp: {why}"),
             Error::Signature(why) => write!(f, "signature: {why}"),
+            Error::Revoked => f.write_str("the signer certificate is REVOKED"),
             Error::Revocation(why) => write!(f, "revocation: {why}"),
             Error::Container(why) => write!(f, "container: {why}"),
             Error::Encrypt => f.write_str("encryption failed"),

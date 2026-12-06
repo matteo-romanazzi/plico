@@ -4,17 +4,19 @@
 //! certificate still good?", and keep the signed answer next to the token. Years
 //! later it shows, offline, that the certificate was not revoked then.
 //!
-//! Only the signer certificate is covered, not the intermediates above it, and
-//! only answers signed by the issuer itself (not delegated responders).
+//! Only the signer certificate is covered, not the intermediates above it.
+//! Answers may be signed by the issuer itself or by a responder certificate the
+//! issuer issued for the purpose (RFC 6960 section 4.2.2.2).
 //! A response only proves anything about the stamp if it was produced **after**
 //! the stamp; responders cache, so a fresh answer can predate it. See
 //! [`Revocation::covers_stamp`].
 
 use der::asn1::{Null, ObjectIdentifier, OctetString};
 use der::{Decode, Encode, Reader, SliceReader};
+use rustls_pki_types::{CertificateDer, Der, TrustAnchor, UnixTime};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-use webpki::ALL_VERIFICATION_ALGS;
+use webpki::{ALL_VERIFICATION_ALGS, EndEntityCert, KeyUsage};
 use x509_cert::Certificate;
 use x509_cert::ext::pkix::AuthorityInfoAccessSyntax;
 use x509_cert::ext::pkix::name::GeneralName;
@@ -29,6 +31,8 @@ use crate::{Error, Verified};
 const AUTHORITY_INFO_ACCESS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.1");
 const ID_AD_OCSP: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1");
 const ID_PKIX_OCSP_BASIC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1.1");
+/// id-kp-OCSPSigning, 1.3.6.1.5.5.7.3.9, without tag and length.
+const EKU_OCSP_SIGNING: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x09];
 const SHA_1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
 const SHA_256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
 
@@ -79,6 +83,16 @@ pub(crate) fn ocsp_url(certificate: &Certificate) -> Option<String> {
             _ => None,
         })
         .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+}
+
+/// The value of a DER SEQUENCE, without its tag and length.
+fn sequence_contents(der: &[u8]) -> Result<&[u8], Error> {
+    let bad = || fail("cannot read an encoded name or key");
+    let length_bytes = match der.get(1).ok_or_else(bad)? {
+        length if length & 0x80 == 0 => 0,
+        length => usize::from(length & 0x7f),
+    };
+    der.get(2 + length_bytes..).ok_or_else(bad)
 }
 
 impl Verified {
@@ -153,17 +167,17 @@ impl Verified {
         let basic = BasicOcspResponse::from_der(basic_der).map_err(|_| fail("malformed answer"))?;
         let data = &basic.tbs_response_data;
 
-        // Only the issuer itself may answer: by key hash or by name.
+        // Who signed: the issuer itself, or a responder certificate it issued.
         let issuer_key = self.issuer_key.subject_public_key.raw_bytes();
         let by_issuer = match &data.responder_id {
             ResponderId::ByKey(hash) => hash.as_bytes() == Sha1::digest(issuer_key).as_slice(),
             ResponderId::ByName(name) => *name == self.issuer_name,
         };
-        if !by_issuer {
-            return Err(fail(
-                "the responder is not the issuer (delegated responders are not supported)",
-            ));
-        }
+        let signing_key: Vec<u8> = if by_issuer {
+            issuer_key.to_vec()
+        } else {
+            self.delegated_key(&basic, data.produced_at.0.to_unix_duration())?
+        };
 
         // The signature covers the exact bytes of tbsResponseData.
         let tbs = SliceReader::new(basic_der)
@@ -183,7 +197,7 @@ impl Verified {
             .ok_or(fail("malformed signature"))?;
         if !ALL_VERIFICATION_ALGS
             .iter()
-            .any(|alg| alg.verify_signature(issuer_key, &tbs, signature).is_ok())
+            .any(|alg| alg.verify_signature(&signing_key, &tbs, signature).is_ok())
         {
             return Err(fail("the signature does not verify"));
         }
@@ -196,7 +210,7 @@ impl Verified {
             .ok_or(fail("the answer is about another certificate"))?;
         match single.cert_status {
             CertStatus::Good(_) => {}
-            CertStatus::Revoked(_) => return Err(fail("the certificate is REVOKED")),
+            CertStatus::Revoked(_) => return Err(Error::Revoked),
             CertStatus::Unknown(_) => {
                 return Err(fail("the responder does not know the certificate"));
             }
@@ -214,6 +228,72 @@ impl Verified {
             covers_stamp: seconds_after_stamp >= 0,
             seconds_after_stamp,
         })
+    }
+
+    /// The key of a delegated responder: a certificate sent in the answer,
+    /// named by the responder id, issued by our issuer, valid when the answer
+    /// was produced and allowed to sign OCSP answers.
+    fn delegated_key(
+        &self,
+        basic: &BasicOcspResponse,
+        produced_at: std::time::Duration,
+    ) -> Result<Vec<u8>, Error> {
+        let responder = basic
+            .certs
+            .iter()
+            .flatten()
+            .find(|certificate| {
+                let key = certificate
+                    .tbs_certificate
+                    .subject_public_key_info
+                    .subject_public_key
+                    .raw_bytes();
+                match &basic.tbs_response_data.responder_id {
+                    ResponderId::ByKey(hash) => hash.as_bytes() == Sha1::digest(key).as_slice(),
+                    ResponderId::ByName(name) => *name == certificate.tbs_certificate.subject,
+                }
+            })
+            .ok_or(fail(
+                "the responder is neither the issuer nor a certificate in the answer",
+            ))?;
+
+        let issuer_name = self
+            .issuer_name
+            .to_der()
+            .map_err(|_| fail("cannot encode the issuer name"))?;
+        let issuer_key = self
+            .issuer_key
+            .to_der()
+            .map_err(|_| fail("cannot encode the issuer key"))?;
+        // A trust anchor holds both without their outer SEQUENCE tag and length.
+        let anchor = TrustAnchor {
+            subject: Der::from(sequence_contents(&issuer_name)?),
+            subject_public_key_info: Der::from(sequence_contents(&issuer_key)?),
+            name_constraints: None,
+        };
+        let responder_der = CertificateDer::from(
+            responder
+                .to_der()
+                .map_err(|_| fail("cannot encode the responder certificate"))?,
+        );
+        EndEntityCert::try_from(&responder_der)
+            .map_err(|_| fail("bad responder certificate"))?
+            .verify_for_usage(
+                ALL_VERIFICATION_ALGS,
+                &[anchor],
+                &[],
+                UnixTime::since_unix_epoch(produced_at),
+                KeyUsage::required(EKU_OCSP_SIGNING),
+                None,
+                None,
+            )
+            .map_err(|_| fail("the responder certificate is not issued by the issuer for OCSP"))?;
+        Ok(responder
+            .tbs_certificate
+            .subject_public_key_info
+            .subject_public_key
+            .raw_bytes()
+            .to_vec())
     }
 
     fn names(&self, id: &CertId) -> bool {
