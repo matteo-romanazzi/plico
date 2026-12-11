@@ -5,6 +5,7 @@
     ziptool.py replace <zip> <out> <entry>=<file> ...   (keeps entry order)
     ziptool.py asic <out> <name> <datafile> <tokenfile> (build an ASiC-S by hand)
     ziptool.py check-asic <zip> <name>                  (layout rules, exit 1 if broken)
+    ziptool.py package <out> <name> <datafile> <saltfile>  (build a salted package)
 """
 import sys
 import zipfile
@@ -62,6 +63,11 @@ def main():
             z.writestr("mimetype", MIME)
             z.writestr(name, open(data, "rb").read())
             z.writestr("META-INF/timestamp.tst", open(token, "rb").read())
+    elif cmd == "package":
+        out, name, data, salt = args
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("data/" + name, open(data, "rb").read())
+            z.writestr("timestamp-salt.txt", open(salt, "rb").read())
     elif cmd == "check-asic":
         check_asic(*args)
     else:

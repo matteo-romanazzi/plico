@@ -18,6 +18,7 @@ mod error;
 mod net;
 mod ocsp;
 mod ops;
+mod package;
 mod random;
 mod report;
 mod seal;
@@ -38,10 +39,12 @@ pub use trust::Trust;
 
 use timestamp::TimestampToken;
 
-/// Largest data object `open` accepts.
+/// Largest file `verify` accepts.
 const MAX_DATA: u64 = 1 << 30;
-/// Largest sealed container `open` accepts: the data plus encryption and zip overhead.
-const MAX_SEALED: u64 = MAX_DATA + (1 << 20);
+/// Largest data object `open` accepts: the file plus its salt and zip overhead.
+const MAX_PACKAGE: u64 = MAX_DATA + (1 << 18);
+/// Largest sealed container `open` accepts: the package plus encryption and zip overhead.
+const MAX_SEALED: u64 = MAX_PACKAGE + (1 << 20);
 
 /// SHA-256 of the file's exact bytes, which is what the authority stamps.
 fn sha256(bytes: &[u8]) -> [u8; 32] {
@@ -62,7 +65,8 @@ struct Opened {
 
 /// Packs `data` and its token as an ASiC-S container, encrypts it, and bundles
 /// it with a plaintext copy of the token. Anyone holding the bundle can read
-/// the token, and so the file's SHA-256, without the password.
+/// the token, and so the SHA-256 of `data`, without the password. That is why
+/// `stamp` passes a salted package as `data`.
 fn seal(
     name: &str,
     data: &[u8],
@@ -106,7 +110,7 @@ fn replace_ocsp(bundle: &[u8], ocsp: &[u8]) -> Result<Vec<u8>, Error> {
 fn open(bundle: &[u8], password: &str) -> Result<Opened, Error> {
     let parts = bundle::read(bundle, MAX_SEALED)?;
     let container = seal::decrypt(&parts.sealed, password)?;
-    let contents = asic::read(&container, MAX_DATA)?;
+    let contents = asic::read(&container, MAX_PACKAGE)?;
     if contents.token != parts.token {
         return Err(Error::Container(
             "the plaintext token differs from the sealed one",

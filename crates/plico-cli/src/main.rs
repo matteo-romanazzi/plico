@@ -16,12 +16,12 @@ Usage:
   plico verify <bundle> [--extract <output>] [--ca <roots.pem>]
   plico upgrade <bundle> [--ca <roots.pem>]
 
-stamp sends the SHA-256 of the file to a timestamp authority and writes a zip
-(<file>.plico by default) holding two things: container.asics.age, the file and
-the token as an ASiC-S container encrypted with age (passphrase), and
-timestamp.tst, a plaintext copy of the token. The copy can be checked without
-the password with `openssl ts -verify`, but it also shows the file's SHA-256 to
-anyone holding the zip.
+stamp packs the file with a random timestamp salt, sends the SHA-256 of that
+package to a timestamp authority and writes a zip (<file>.plico by default)
+holding container.asics.age, the package and the token as an ASiC-S container
+encrypted with age (passphrase), and timestamp.tst, a plaintext copy of the
+token. Thanks to the salt, neither the authority nor someone holding the zip can
+confirm a guess about the file.
 
 write opens your editor ($VISUAL, $EDITOR, else notepad or vi) on an empty
 temporary text file. When you close it, the text is stamped and saved as a

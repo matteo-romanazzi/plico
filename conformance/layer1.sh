@@ -105,16 +105,18 @@ else fail "unexpected bundle entries" "$(cat entries.txt)"; fi
 "$PY" "$ZT" extract other.plico timestamp.tst other.tst
 "$PY" "$ZT" extract other.plico container.asics.age other.age
 
-expect_ok "openssl ts -verify accepts the clear token for the file" \
-  openssl ts -verify -token_in -in clear.tst -data note.txt -CAfile ca.crt
 expect_ok "reference age library decrypts container.asics.age" "$AGETOOL" dec sealed.age container.asics
-expect_ok "ASiC-S layout: mimetype first and stored, then file, then token" "$PY" "$ZT" check-asic container.asics note.txt
-"$PY" "$ZT" extract container.asics note.txt inner.txt
+expect_ok "ASiC-S layout: mimetype first and stored, then package, then token" "$PY" "$ZT" check-asic container.asics package.zip
+"$PY" "$ZT" extract container.asics package.zip package.zip
+"$PY" "$ZT" extract package.zip data/note.txt inner.txt
+"$PY" "$ZT" extract package.zip timestamp-salt.txt salt.txt
 "$PY" "$ZT" extract container.asics META-INF/timestamp.tst inner.tst
-cmp -s inner.txt note.txt && ok "file inside the container is byte-identical to the original" || fail "file inside the container differs"
+cmp -s inner.txt note.txt && ok "file inside the package is byte-identical to the original" || fail "file inside the package differs"
 cmp -s inner.tst clear.tst && ok "sealed token is byte-identical to the clear token" || fail "sealed and clear tokens differ"
-expect_ok "openssl accepts the token taken out of the container" \
-  openssl ts -verify -token_in -in inner.tst -data inner.txt -CAfile ca.crt
+expect_ok "openssl ts -verify accepts the token for the package" \
+  openssl ts -verify -token_in -in inner.tst -data package.zip -CAfile ca.crt
+expect_fail "the token does not cover the bare file (it is salted)" 'Verification: FAILED' \
+  openssl ts -verify -token_in -in clear.tst -data note.txt -CAfile ca.crt
 
 echo "== plico verify, the good case"
 expect_ok "plico verify accepts the bundle" plico_verify note.plico --ca ca.crt --extract extracted.txt
@@ -123,23 +125,24 @@ cmp -s extracted.txt note.txt && ok "plico verify --extract returns the original
 echo "== things that must be rejected"
 # A bundle whose sealed container is rebuilt by hand and encrypted with the Go library.
 rebuild() { # rebuild <name> <datafile> <tokenfile> <clear-token-file>
-  "$PY" "$ZT" asic "$1.asics" note.txt "$2" "$3"
+  "$PY" "$ZT" asic "$1.asics" package.zip "$2" "$3"
   "$AGETOOL" enc "$1.asics" "$1.age"
   "$PY" "$ZT" replace note.plico "$1.plico" "container.asics.age=$1.age" "timestamp.tst=$4"
 }
 # Control: rebuilding with the genuine parts must still verify, or the cases below prove nothing.
-rebuild control note.txt clear.tst clear.tst
+rebuild control package.zip clear.tst clear.tst
 expect_ok "control: a hand-rebuilt bundle with genuine parts verifies" plico_verify control.plico --ca ca.crt
 
 printf 'Plico conformance sample, but edited\n' > edited.txt
-rebuild tampered edited.txt clear.tst clear.tst
-expect_fail "tampered file inside the container" 'token covers a different hash' plico_verify tampered.plico --ca ca.crt
+"$PY" "$ZT" package edited.zip note.txt edited.txt salt.txt
+rebuild tampered edited.zip clear.tst clear.tst
+expect_fail "tampered file inside the package" 'token covers a different hash' plico_verify tampered.plico --ca ca.crt
 expect_fail "openssl also rejects the tampered file" 'Verification: FAILED' \
-  openssl ts -verify -token_in -in clear.tst -data edited.txt -CAfile ca.crt
+  openssl ts -verify -token_in -in clear.tst -data edited.zip -CAfile ca.crt
 
-rebuild swapped_both note.txt other.tst other.tst
+rebuild swapped_both package.zip other.tst other.tst
 expect_fail "token of another file, in both places" 'token covers a different hash' plico_verify swapped_both.plico --ca ca.crt
-rebuild swapped_clear note.txt clear.tst other.tst
+rebuild swapped_clear package.zip clear.tst other.tst
 expect_fail "clear token swapped, sealed token genuine" 'plaintext token differs from the sealed one' plico_verify swapped_clear.plico --ca ca.crt
 
 # Flip one bit at a chosen place in the token. A bit in the middle of the token
@@ -147,7 +150,7 @@ expect_fail "clear token swapped, sealed token genuine" 'plaintext token differs
 # anyway, so the places are aimed: the stamped hash, the signer certificate,
 # and the signature (the last bytes of a CMS SignedData).
 openssl x509 -in tsa.crt -outform DER -out tsa.der
-openssl dgst -sha256 -binary note.txt > note.sha256
+openssl dgst -sha256 -binary package.zip > package.sha256
 flip() { # flip <label> <out> <anchor-file> <offset-in-anchor>
   "$PY" - "$@" <<'PYEOF'
 import sys
@@ -165,21 +168,21 @@ token[at] ^= 1
 open(out, "wb").write(token)
 PYEOF
 }
-for spec in "stamped hash:imprint.tst:note.sha256:5:token covers a different hash" \
+for spec in "stamped hash:imprint.tst:package.sha256:5:token covers a different hash" \
             "signer certificate:cert.tst:tsa.der:60:NOT verified" \
             "signature:sig.tst:END:10:signature does not verify"; do
   IFS=: read -r label out anchor offset message <<<"$spec"
   flip "$label" "$out" "$anchor" "$offset"
-  rebuild "flip_$out" note.txt "$out" "$out"
+  rebuild "flip_$out" package.zip "$out" "$out"
   expect_fail "one bit flipped in the $label" "$message" plico_verify "flip_$out.plico" --ca ca.crt
   expect_fail "openssl also rejects the flipped $label" 'Verification: FAILED' \
-    openssl ts -verify -token_in -in "$out" -data note.txt -CAfile ca.crt
+    openssl ts -verify -token_in -in "$out" -data package.zip -CAfile ca.crt
 done
 
 expect_fail "wrong password" 'wrong password' env PW='not the password' bash -c 'printf "%s\n" "$PW" | "$0" verify note.plico --ca ca.crt' "$PLICO"
 expect_fail "authority not trusted (other CA given as root)" 'chain is not trusted' plico_verify note.plico --ca other.crt
 expect_fail "openssl also distrusts the other CA" 'Verification: FAILED' \
-  openssl ts -verify -token_in -in clear.tst -data note.txt -CAfile other.crt
+  openssl ts -verify -token_in -in clear.tst -data package.zip -CAfile other.crt
 
 echo
 echo "layer 1: $passed checks passed"

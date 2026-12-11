@@ -4,29 +4,52 @@
 > has not been audited, and revocation evidence is only partial (see below). Do
 > not rely on it for anything that matters yet.
 
-Plico timestamps a file without uploading it. Only the file's SHA-256 goes to
-an RFC 3161 timestamp authority. The file and the authority's token are packed
-as a standard ASiC-S container (ETSI EN 319 162) and encrypted with a password
-in the standard age format. No part of the output is a Plico-specific format,
-so it can be checked with off-the-shelf tools.
+*Plico* is Italian for a sealed packet of documents. Like a letter, yours is
+sealed, with the postmark on the outside: the contents need your password, while
+anyone can see the timestamp.
 
-This repository holds the Rust library (`plico-core`) and the `plico`
-command-line tool (`plico-cli`). Every feature is in the library, including the
-network calls and saving files, so any client (command line, GUI, mobile app) is
-a thin adapter that collects input and shows results.
+**Prove what you had, and when, without showing it to anyone.** Useful for
+ideas, research, contracts and archives. Built on open standards, so your files
+work with standard tools.
 
-## Goals
+```bash
+plico stamp idea.txt --tsa <url>    # seal it, with a trusted date
+plico verify idea.txt.plico         # later: check the proof
+```
 
-- **Archiving.** The long-term aim is to keep files with proof of when they
-  existed.
-- **Standard formats only.** What Plico writes can be opened and checked without
-  Plico.
-- **Your file stays with you.** Only its hash goes to the timestamp authority.
-- **Runs anywhere.** All features live in one library, so a command line, a GUI
-  or a mobile app behave the same. Today only the command line exists.
-- **Quick to check.** Details about a record are kept apart from its content, so
-  that checking it need not depend on the file's size. This is not fully there
-  yet: `verify` still decrypts the whole file.
+## How it works
+
+**Prove what you had, and when.** Plico packs your file with a random
+*timestamp salt*, computes a fingerprint (SHA-256) of the two and asks a
+timestamp authority to sign it together with the current time
+([RFC 3161](https://www.rfc-editor.org/rfc/rfc3161)). Change one byte of the
+file and the proof no longer matches. Plico checks the authority's signature and
+certificate chain, and stores revocation evidence when the authority offers it.
+
+**Without showing it to anyone.** Only the fingerprint is sent. Your file never
+leaves your machine, and the copy Plico saves is encrypted with your password.
+Because of the salt, nobody can test a guess about your file against the
+fingerprint, even for a one-line idea.
+
+**With standard tools.** You don't need Plico to check or open what it made:
+
+| Part | Open standard | Works with |
+|---|---|---|
+| Proof of date | RFC 3161 | `openssl ts -verify` |
+| Encryption | [age](https://age-encryption.org/v1) | `age -d` |
+| File, salt and proof together | ASiC-S (ETSI EN 319 162) | `unzip` |
+
+The [exact commands](#checking-the-result-without-plico) are below.
+
+## Where it's going
+
+- **Archiving:** keeping files, with proof of when they existed, for the long
+  term.
+- **Every platform:** all features live in one Rust library (`plico-core`), so a
+  command line, a GUI or a mobile app can behave the same. Today there is the
+  command line (`plico-cli`).
+- **Quick checks** that don't depend on file size. Not there yet: `verify` still
+  decrypts the whole file.
 
 ## Usage
 
@@ -60,38 +83,35 @@ overwritten.
 | `upgrade` | the OCSP responder |
 | `verify` | nothing |
 
-> **Privacy:** the authority receives the plain SHA-256 of your file. An
-> authority that has the file, or can guess it, can recognise it. The OCSP
-> responder is asked about the authority's certificate, not your file. Both see
+> **Privacy:** the authority receives the SHA-256 of your file packed with a
+> random timestamp salt, so it cannot recognise the file or confirm a guess. The
+> OCSP responder is asked about the authority's certificate, not your file. Both see
 > your IP address and the time of the request.
 
 ## Checking the result without Plico
 
-`note.txt.plico` is a plain zip with two entries:
+`note.txt.plico` is a plain zip with up to three entries:
 
 ```text
 timestamp.tst         the RFC 3161 token, in the clear
 ocsp.der              the issuer's signed "certificate is good" answer, in the clear
-container.asics.age   the file and the token, as an ASiC-S zip encrypted with age
+container.asics.age   package.zip and the token, as an ASiC-S zip encrypted with age
 ```
 
-The token alone can be checked without the password, against the original file:
+To check the proof with standard tools, open the sealed part, then verify the
+token against `package.zip`:
 
 ```bash
 unzip note.txt.plico -d bundle
-openssl ts -verify -data note.txt -in bundle/timestamp.tst -token_in -CAfile <ca.pem>
-```
-
-> **The plaintext token shows your file's SHA-256 to anyone who holds the
-> bundle**, so they can confirm a guess about the file's content without the
-> password. The encrypted copy protects the content, not its hash.
-
-To open the sealed part with standard tools:
-
-```bash
 age -d bundle/container.asics.age > note.asics   # passphrase mode
-unzip note.asics -d note
+unzip note.asics -d note                         # package.zip and the token
+openssl ts -verify -data note/package.zip -in note/META-INF/timestamp.tst -token_in -CAfile <ca.pem>
+unzip note/package.zip -d package                # data/note.txt and timestamp-salt.txt
 ```
+
+To prove your date to someone, give them `package.zip` and the token. The token
+covers the file and the salt together, so it cannot be checked against
+`note.txt` alone.
 
 If the authority's certificate chain needs intermediates, add
 `-untrusted <chain.pem>`.
@@ -103,7 +123,8 @@ If the authority's certificate chain needs intermediates, add
 | Bundle | plain zip: `timestamp.tst`, `ocsp.der` (optional), `container.asics.age` |
 | Revocation | OCSP response (RFC 6960) for the signer certificate |
 | Encryption | age, passphrase recipient (scrypt, ChaCha20-Poly1305) |
-| Container | ASiC-S zip: `mimetype`, the file, `META-INF/timestamp.tst` |
+| Container | ASiC-S zip: `mimetype`, `package.zip`, `META-INF/timestamp.tst` |
+| Package | zip: `data/<your file>`, `timestamp-salt.txt` (32 random bytes, in hex) |
 | Timestamp | RFC 3161 token, stored byte for byte as received |
 
 ## Signature checking
@@ -176,8 +197,8 @@ specific message, not a generic failure.
   responder does not know them, leave no revocation evidence.
   Nothing is re-timestamped, so the stored answer's own signature will age.
 - One file per container, held in memory (1 GiB limit when opening).
-- The salted commitment, batching, renewal and a second time source from the
-  design brief are not implemented.
+- Batching, renewal and a second time source from the design brief are not
+  implemented.
 - Wiping secrets from memory is best effort: the password and plaintext are
   zeroized after use, but copies made by dependencies are not tracked.
 

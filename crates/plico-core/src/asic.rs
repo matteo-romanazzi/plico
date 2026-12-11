@@ -56,7 +56,7 @@ pub fn read(bytes: &[u8], max_data: u64) -> Result<Contents, Error> {
     Ok(Contents { name, data, token })
 }
 
-fn read_entry(
+pub(crate) fn read_entry(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     index: usize,
     limit: u64,
@@ -80,7 +80,7 @@ fn read_entry(
 }
 
 /// The data object sits at the root and must not shadow the fixed entries.
-fn check_name(name: &str) -> Result<(), Error> {
+pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     let bad = name.is_empty()
         || name == "mimetype"
         || name.starts_with("META-INF")

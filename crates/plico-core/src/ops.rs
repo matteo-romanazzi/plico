@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 
 use crate::ocsp::Revocation;
 use crate::trust::Trust;
-use crate::{Error, net, verify as signature};
+use crate::{Error, net, package, verify as signature};
 
 /// How to stamp.
 pub struct StampConfig {
@@ -48,6 +48,7 @@ pub struct Checked {
     /// The file's name, as stored. Do not trust it as a path.
     pub name: String,
     pub data: Zeroizing<Vec<u8>>,
+    /// The hash the token covers: that of the file packed with its salt.
     pub sha256: [u8; 32],
     /// The time the authority claims.
     pub time: String,
@@ -89,8 +90,9 @@ pub fn default_bundle_name(file_name: &str) -> String {
     format!("{file_name}.plico")
 }
 
-/// Timestamps `data` and seals it as a bundle. Nothing is returned for a token
-/// that does not check out, or for a revoked certificate.
+/// Timestamps `data` and seals it as a bundle. The authority is sent the hash
+/// of the file packed with a random salt, not of the file itself. Nothing is
+/// returned for a token that does not check out, or for a revoked certificate.
 pub fn stamp(
     name: &str,
     data: &[u8],
@@ -98,7 +100,8 @@ pub fn stamp(
     config: &StampConfig,
 ) -> Result<Stamped, Error> {
     let roots = config.trust.roots()?;
-    let token = net::request_token(&config.tsa_url, crate::sha256(data))?;
+    let packed = package::write(name, data)?;
+    let token = net::request_token(&config.tsa_url, crate::sha256(&packed))?;
     let verified =
         signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
 
@@ -120,7 +123,7 @@ pub fn stamp(
         }
     };
 
-    let bundle = crate::seal(name, data, &token, answer.as_deref(), password)?;
+    let bundle = crate::seal(package::NAME, &packed, &token, answer.as_deref(), password)?;
     Ok(Stamped {
         bundle,
         time: token.gen_time()?,
@@ -166,6 +169,10 @@ fn note_name(bundle_name: &str) -> Result<String, Error> {
 pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, Error> {
     let roots = trust.roots()?;
     let opened = crate::open(bundle, password)?;
+    if opened.name != package::NAME {
+        return Err(Error::Container("expected a salted package"));
+    }
+    let (name, data) = package::read(&opened.data, crate::MAX_DATA)?;
     let time = opened.token.gen_time()?;
     let (signature, revocation) = match signature::verify(opened.token.der(), &roots) {
         Ok(verified) => {
@@ -179,8 +186,8 @@ pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, E
     };
     Ok(Checked {
         sha256: *opened.token.hash(),
-        name: opened.name,
-        data: opened.data,
+        name,
+        data,
         time,
         signature,
         revocation,

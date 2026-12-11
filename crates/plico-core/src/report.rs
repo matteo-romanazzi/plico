@@ -84,7 +84,7 @@ impl fmt::Display for Checked {
         writeln!(f, "time       {} (authority's claim)", self.time)?;
         writeln!(
             f,
-            "the token covers the file and matches the plaintext copy"
+            "the token covers the file and its timestamp salt, and matches the plaintext copy"
         )?;
         match &self.signature {
             Err(error) => writeln!(f, "signature  NOT verified: {error}"),
