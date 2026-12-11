@@ -1,14 +1,16 @@
-//! The operations a client calls: stamp, check, verify and upgrade.
+//! The operations a client calls: stamp, check, verify, extract and upgrade.
 
-use std::io::{Read, Seek};
-use std::path::Path;
-
-use zeroize::Zeroizing;
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
 
 use crate::ocsp::Revocation;
+use crate::package::{Discard, FileInfo, InputFile, Sink};
+use crate::sha256::HashingWriter;
+use crate::storage::Extractor;
+use crate::timestamp::TimestampToken;
 use crate::trust::Trust;
 use crate::verify::Link;
-use crate::{Error, bundle, net, package, timestamp, verify as signature};
+use crate::{Error, asic, bundle, net, package, seal, timestamp, verify as signature};
 
 /// How to stamp.
 pub struct StampConfig {
@@ -21,8 +23,6 @@ pub struct StampConfig {
 
 /// A finished stamp. `Display` gives the standard summary.
 pub struct Stamped {
-    /// The bundle, ready to be saved.
-    pub bundle: Vec<u8>,
     /// The time the authority claims.
     pub time: String,
     /// The signer certificate's subject. It comes from a certificate, so escape
@@ -55,13 +55,12 @@ pub enum StampRevocation {
 
 /// An opened and checked bundle. `Display` gives the standard summary.
 ///
-/// The file is handed over even when the authority cannot be trusted: check
-/// [`Checked::problem`].
+/// The files are intact whenever this is returned: the token covers them. Whether
+/// the authority can be trusted is another matter: check [`Checked::problem`].
 pub struct Checked {
-    /// The file's name, as stored. Do not trust it as a path.
-    pub name: String,
-    pub data: Zeroizing<Vec<u8>>,
-    /// The hash the token covers: that of the file packed with its salt.
+    /// The stamped files, in the order they were given.
+    pub files: Vec<FileInfo>,
+    /// The hash the token covers: that of the files packed with their salt.
     pub sha256: [u8; 32],
     /// The time the authority claims.
     pub time: String,
@@ -118,10 +117,11 @@ impl Postmark {
 
 /// The outcome of [`upgrade`]. `Display` gives the standard summary.
 pub enum Upgrade {
-    /// At least one newer answer was found; save `bundle` over the old one.
+    /// At least one newer answer was found. Write the bundle again with
+    /// [`write_upgraded`], giving it `answers`.
     Updated {
         signer: String,
-        bundle: Vec<u8>,
+        answers: Vec<Vec<u8>>,
         certificates: Vec<Certificate<UpgradeRevocation>>,
     },
     /// The responders have nothing newer than what is stored.
@@ -151,54 +151,86 @@ pub fn default_bundle_name(file_name: &str) -> String {
     format!("{file_name}.plico")
 }
 
-/// Timestamps `data` and seals it as a bundle. The authority is sent the hash
-/// of the file packed with a random salt, not of the file itself. Nothing is
-/// returned for a token that does not check out, or if any certificate in its
-/// chain is revoked.
-pub fn stamp(
-    name: &str,
-    data: &[u8],
+/// Timestamps the files together, with one token, and writes them as a bundle to
+/// `output`. The authority is sent the hash of the files packed with a random
+/// salt, not of the files themselves.
+///
+/// The bundle is written as the files are read, and the token is added at the
+/// end. If this fails, because the token does not check out or a certificate in
+/// its chain is revoked, `output` holds an unfinished bundle that must be
+/// discarded: [`write_new`](crate::write_new) does that.
+pub fn stamp<W: Write>(
+    files: &mut [InputFile],
     password: &str,
     config: &StampConfig,
+    output: W,
 ) -> Result<Stamped, Error> {
     let roots = config.trust.roots()?;
-    let packed = package::write(name, data)?;
-    let token = net::request_token(&config.tsa_url, crate::sha256(&packed))?;
-    let verified =
-        signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
+    assemble(files, password, output, |hash| {
+        let token = net::request_token(&config.tsa_url, hash)?;
+        let verified =
+            signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
 
-    // A revoked certificate anywhere in the chain stops the stamp. Any other
-    // trouble with revocation is reported and the stamp goes ahead: it stays
-    // valid, and `upgrade` can add the answer later.
-    let mut answers = Vec::new();
-    let mut certificates = Vec::new();
-    for link in &verified.links {
-        let revocation = if !config.ocsp {
-            StampRevocation::Skipped
-        } else {
-            match net::fetch_revocation(link) {
-                Ok(Some((bytes, revocation))) => {
-                    answers.push(bytes);
-                    StampRevocation::Stored(revocation)
+        // A revoked certificate anywhere in the chain stops the stamp. Any
+        // other trouble with revocation is reported and the stamp goes ahead:
+        // it stays valid, and `upgrade` can add the answer later.
+        let mut answers = Vec::new();
+        let mut certificates = Vec::new();
+        for link in &verified.links {
+            let revocation = if !config.ocsp {
+                StampRevocation::Skipped
+            } else {
+                match net::fetch_revocation(link) {
+                    Ok(Some((bytes, revocation))) => {
+                        answers.push(bytes);
+                        StampRevocation::Stored(revocation)
+                    }
+                    Ok(None) => StampRevocation::NoResponder,
+                    Err(Error::Revoked) => return Err(Error::Revoked),
+                    Err(error) => StampRevocation::Failed(error),
                 }
-                Ok(None) => StampRevocation::NoResponder,
-                Err(Error::Revoked) => return Err(Error::Revoked),
-                Err(error) => StampRevocation::Failed(error),
-            }
+            };
+            certificates.push(Certificate {
+                subject: link.subject.clone(),
+                revocation,
+            });
+        }
+        let stamped = Stamped {
+            time: token.gen_time()?,
+            signer: verified.signer,
+            certificates,
         };
-        certificates.push(Certificate {
-            subject: link.subject.clone(),
-            revocation,
-        });
-    }
-
-    let bundle = crate::seal(package::NAME, &packed, &token, &answers, password)?;
-    Ok(Stamped {
-        bundle,
-        time: token.gen_time()?,
-        signer: verified.signer,
-        certificates,
+        Ok((token.der().to_vec(), answers, stamped))
     })
+}
+
+/// What a token authority gave back for a hash: the token, the OCSP answers to
+/// store with it, and anything the caller wants to keep.
+type Notarized<T> = (Vec<u8>, Vec<Vec<u8>>, T);
+
+/// Writes a bundle: the files, packed with a salt, go through ASiC-S and age
+/// into `output` while being hashed. `notarize` is given the hash and returns
+/// the token, the OCSP answers and anything else for the caller.
+fn assemble<W: Write, T>(
+    files: &mut [InputFile],
+    password: &str,
+    output: W,
+    notarize: impl FnOnce([u8; 32]) -> Result<Notarized<T>, Error>,
+) -> Result<T, Error> {
+    package::check(files)?;
+    let mut bundle = bundle::Writer::new(output)?;
+    let mut asic = asic::Writer::new(seal::encrypt_to(bundle.sealed(), password)?, package::NAME)?;
+    let mut hashing = HashingWriter::new(&mut asic);
+    package::write(files, &mut hashing)?;
+    let hash = hashing.finish();
+
+    let (token, answers, result) = notarize(hash)?;
+
+    asic.finish(&token)?
+        .finish()
+        .map_err(|e| Error::Io(format!("cannot write the bundle: {e}")))?;
+    bundle.finish(&token, &answers)?;
+    Ok(result)
 }
 
 /// Fails if a note has nothing but whitespace.
@@ -210,14 +242,21 @@ pub fn check_note(text: &[u8]) -> Result<(), Error> {
 }
 
 /// Stamps a note the user typed. The file inside is named after the bundle.
-pub fn stamp_note(
+pub fn stamp_note<W: Write>(
     bundle_name: &str,
     text: &[u8],
     password: &str,
     config: &StampConfig,
+    output: W,
 ) -> Result<Stamped, Error> {
     check_note(text)?;
-    stamp(&note_name(bundle_name)?, text, password, config)
+    let name = note_name(bundle_name)?;
+    let mut data = text;
+    let note = InputFile {
+        name: &name,
+        data: &mut data,
+    };
+    stamp(&mut [note], password, config, output)
 }
 
 /// `idea.plico` holds `idea.txt`; `idea.md.plico` holds `idea.md`.
@@ -239,7 +278,7 @@ fn note_name(bundle_name: &str) -> Result<String, Error> {
 /// as quick for a large file as for a small one.
 pub fn check<R: Read + Seek>(bundle: R, trust: &Trust) -> Result<Postmark, Error> {
     let roots = trust.roots()?;
-    let clear = bundle::read_clear(bundle)?;
+    let clear = bundle::Bundle::open(bundle)?;
     let (time, sha256) = timestamp::claims(&clear.token)?;
     let (signature, certificates) = judge(&clear.token, &clear.ocsp, &roots);
     Ok(Postmark {
@@ -275,21 +314,56 @@ fn judge(token: &[u8], answers: &[Vec<u8>], roots: &[Vec<u8>]) -> Judgement {
     }
 }
 
-/// Opens a bundle and checks everything in it. Works offline.
-pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, Error> {
+/// Opens a bundle and checks everything in it: that the token covers the files,
+/// and the authority's signature, chain and revocation answers. Works offline.
+///
+/// This decrypts and hashes all of the files, one pass, without holding them.
+/// Use [`extract`] to also write them out.
+pub fn verify<R: Read + Seek>(bundle: R, password: &str, trust: &Trust) -> Result<Checked, Error> {
+    unseal(bundle, password, trust, &mut Discard)
+}
+
+/// Like [`verify`], and writes the files into `folder`, creating it if needed.
+/// Never overwrites. Nothing is written unless the token covers the files; the
+/// authority's trustworthiness is still for [`Checked::problem`] to say.
+pub fn extract<R: Read + Seek>(
+    bundle: R,
+    password: &str,
+    trust: &Trust,
+    folder: &Path,
+) -> Result<(Checked, Vec<PathBuf>), Error> {
+    let mut extractor = Extractor::new(folder);
+    let checked = unseal(bundle, password, trust, &mut extractor)?;
+    Ok((checked, extractor.commit()?))
+}
+
+fn unseal<R: Read + Seek>(
+    input: R,
+    password: &str,
+    trust: &Trust,
+    sink: &mut dyn Sink,
+) -> Result<Checked, Error> {
     let roots = trust.roots()?;
-    let opened = crate::open(bundle, password)?;
-    if opened.name != package::NAME {
-        return Err(Error::Container("expected a salted package"));
+    let mut clear = bundle::Bundle::open(input)?;
+    let (token, ocsp) = (clear.token.clone(), clear.ocsp.clone());
+
+    let mut asic = asic::Reader::open(
+        seal::decrypt_from(clear.sealed()?, password)?,
+        package::NAME,
+    )?;
+    if asic.token != token {
+        return Err(Error::Container(
+            "the plaintext token differs from the sealed one",
+        ));
     }
-    let (name, data) = package::read(&opened.data, crate::MAX_DATA)?;
-    let time = opened.token.gen_time()?;
-    let (signature, certificates) = judge(opened.token.der(), &opened.ocsp, &roots);
+    let scan = package::scan(&mut asic.data()?, sink)?;
+
+    let token = TimestampToken::from_der(&token, scan.sha256)?;
+    let (signature, certificates) = judge(token.der(), &ocsp, &roots);
     Ok(Checked {
-        sha256: *opened.token.hash(),
-        name,
-        data,
-        time,
+        sha256: *token.hash(),
+        files: scan.files,
+        time: token.gen_time()?,
         signature,
         certificates,
     })
@@ -298,16 +372,19 @@ pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, E
 /// Asks the responders about every certificate again and keeps the newer
 /// answers. Needs no password. Fails if any certificate is revoked, or if not a
 /// single answer could be fetched.
-pub fn upgrade(bundle: &[u8], trust: &Trust) -> Result<Upgrade, Error> {
+///
+/// Nothing is changed: if there are newer answers, write them with
+/// [`write_upgraded`].
+pub fn upgrade<R: Read + Seek>(bundle: R, trust: &Trust) -> Result<Upgrade, Error> {
     let roots = trust.roots()?;
-    let evidence = crate::bundled_evidence(bundle)?;
-    let verified = signature::verify(&evidence.token, &roots)?;
-    let refreshed = refresh(&verified.links, evidence.ocsp, net::fetch_revocation)?;
+    let clear = bundle::Bundle::open(bundle)?;
+    let verified = signature::verify(&clear.token, &roots)?;
+    let refreshed = refresh(&verified.links, clear.ocsp, net::fetch_revocation)?;
     let signer = verified.signer;
     let certificates = refreshed.certificates;
     Ok(match refreshed.answers {
         Some(answers) => Upgrade::Updated {
-            bundle: crate::replace_ocsp(bundle, &answers)?,
+            answers,
             signer,
             certificates,
         },
@@ -316,6 +393,21 @@ pub fn upgrade(bundle: &[u8], trust: &Trust) -> Result<Upgrade, Error> {
             certificates,
         },
     })
+}
+
+/// Writes a copy of `bundle` with its OCSP answers replaced. The encrypted part
+/// is copied as it is, so no password is needed.
+pub fn write_upgraded<R: Read + Seek, W: Write>(
+    bundle: R,
+    answers: &[Vec<u8>],
+    output: W,
+) -> Result<(), Error> {
+    let mut clear = bundle::Bundle::open(bundle)?;
+    let mut writer = bundle::Writer::new(output)?;
+    std::io::copy(&mut clear.sealed()?, writer.sealed())
+        .map_err(|e| Error::Io(format!("cannot copy the bundle: {e}")))?;
+    writer.finish(&clear.token, answers)?;
+    Ok(())
 }
 
 struct Refreshed {
@@ -425,8 +517,9 @@ mod tests {
     fn checks_a_postmark_without_reading_the_sealed_part() {
         use crate::timestamp::tests::{NOTE_REPLY, recorded_request};
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
-        let sealed = vec![0u8; 8 << 20];
-        let bytes = bundle::write(token.der(), &[], &sealed).unwrap();
+        let mut writer = bundle::Writer::new(Vec::new()).unwrap();
+        writer.sealed().write_all(&vec![0u8; 8 << 20]).unwrap();
+        let bytes = writer.finish(token.der(), &[]).unwrap();
         let trust = Trust::Roots(include_bytes!("fixtures/ca.der").to_vec());
 
         let mut count = 0;
@@ -437,6 +530,91 @@ mod tests {
         assert_eq!(&postmark.sha256, token.hash());
         assert_eq!(postmark.time, token.gen_time().unwrap());
         assert!(count < 1 << 20, "read {count} bytes");
+    }
+
+    /// Writes a bundle whose "token" is made up, and returns the hash that was
+    /// to be stamped.
+    fn bundle_of(files: &[(&str, &[u8])], password: &str) -> (Vec<u8>, [u8; 32]) {
+        let mut readers: Vec<&[u8]> = files.iter().map(|(_, data)| *data).collect();
+        let mut input: Vec<InputFile> = files
+            .iter()
+            .zip(readers.iter_mut())
+            .map(|((name, _), data)| InputFile { name, data })
+            .collect();
+        let mut bytes = Vec::new();
+        let hash = assemble(&mut input, password, &mut bytes, |hash| {
+            Ok((b"token".to_vec(), vec![b"answer".to_vec()], hash))
+        })
+        .unwrap();
+        (bytes, hash)
+    }
+
+    /// What `unseal` reads, up to the token check, which needs a real token.
+    fn unpack(bytes: &[u8], password: &str) -> Result<(package::Scan, Vec<u8>), Error> {
+        let mut clear = bundle::Bundle::open(std::io::Cursor::new(bytes))?;
+        let token = clear.token.clone();
+        let mut asic = asic::Reader::open(
+            seal::decrypt_from(clear.sealed()?, password)?,
+            package::NAME,
+        )?;
+        assert_eq!(asic.token, token);
+        let scan = package::scan(&mut asic.data()?, &mut Discard)?;
+        Ok((scan, token))
+    }
+
+    #[test]
+    fn a_stamped_bundle_opens_and_hashes_to_what_was_stamped() {
+        let (bytes, stamped_hash) = bundle_of(&[("a.txt", b"one"), ("b.txt", b"two")], "pw");
+        let (scan, token) = unpack(&bytes, "pw").unwrap();
+        assert_eq!(scan.sha256, stamped_hash);
+        assert_eq!(token, b"token");
+        let names: Vec<_> = scan.files.iter().map(|file| file.name.as_str()).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        assert_eq!(
+            bundle::Bundle::open(std::io::Cursor::new(&bytes))
+                .unwrap()
+                .ocsp,
+            [b"answer"]
+        );
+        assert!(matches!(unpack(&bytes, "no"), Err(Error::Decrypt)));
+    }
+
+    #[test]
+    fn a_damaged_encrypted_part_is_noticed() {
+        let (mut bytes, _) = bundle_of(&[("a.txt", &[7u8; 5000])], "pw");
+        // The encrypted part starts the bundle; damage it past the header.
+        bytes[2000] ^= 1;
+        assert!(unpack(&bytes, "pw").is_err());
+    }
+
+    #[test]
+    fn a_failed_stamp_is_reported_not_hidden() {
+        let mut data: &[u8] = b"x";
+        let mut files = [InputFile {
+            name: "a",
+            data: &mut data,
+        }];
+        let result = assemble(
+            &mut files,
+            "pw",
+            Vec::new(),
+            |_| -> Result<Notarized<()>, Error> { Err(Error::Revoked) },
+        );
+        assert!(matches!(result, Err(Error::Revoked)));
+    }
+
+    #[test]
+    fn upgrading_rewrites_the_bundle_around_the_same_encrypted_part() {
+        let (bytes, hash) = bundle_of(&[("a.txt", b"one")], "pw");
+        let mut upgraded = Vec::new();
+        let answers = [b"new".to_vec(), b"newer".to_vec()];
+        write_upgraded(std::io::Cursor::new(&bytes), &answers, &mut upgraded).unwrap();
+
+        let clear = bundle::Bundle::open(std::io::Cursor::new(&upgraded)).unwrap();
+        assert_eq!(clear.ocsp, answers);
+        assert_eq!(clear.token, b"token");
+        // Still opens with the password, to the same hash.
+        assert_eq!(unpack(&upgraded, "pw").unwrap().0.sha256, hash);
     }
 
     const ANSWER: &[u8] = include_bytes!("fixtures/digicert.ocsp");
