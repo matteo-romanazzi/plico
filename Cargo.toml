@@ -9,3 +9,10 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+
+# Password hashing is deliberately heavy; unoptimized, it takes minutes.
+[profile.dev.package]
+scrypt.opt-level = 3
+salsa20.opt-level = 3
+pbkdf2.opt-level = 3
+sha2.opt-level = 3

@@ -2,8 +2,9 @@
 //! for the signer certificate, and the encrypted ASiC-S. The token and the
 //! response can be checked without the password.
 //!
-//! The token copy reveals the file's SHA-256 to anyone holding the bundle. The
-//! OCSP response says nothing about the file.
+//! The token copy reveals the SHA-256 of the salted package, which cannot be
+//! used to confirm a guess about the file. The OCSP response says nothing about
+//! the file.
 
 use std::io::{Cursor, Read, Write};
 

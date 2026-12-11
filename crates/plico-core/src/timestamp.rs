@@ -1,6 +1,6 @@
 //! RFC 3161 timestamp requests and replies.
 //!
-//! The caller sends [`TimestampRequest::to_der`] to a timestamp authority and
+//! `net.rs` sends [`TimestampRequest::to_der`] to a timestamp authority and
 //! hands the reply to [`TimestampRequest::accept`].
 //!
 //! **The authority's signature and certificates are not verified here**; see

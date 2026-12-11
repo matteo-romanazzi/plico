@@ -11,8 +11,10 @@ Plico is a work-in-progress tool that timestamps a file (RFC 3161), packs it as 
 ASiC-S container and encrypts it with age (passphrase). It uses standard formats
 only.
 
-- `crates/plico-core`: the library.
-- `crates/plico-cli`: command-line tool.
+- `crates/plico-core`: the library. Every feature lives here, including network
+  calls and saving files.
+- `crates/plico-cli`: command-line tool, a thin adapter over the library. Keep
+  features out of it.
 
 ## Commands
 

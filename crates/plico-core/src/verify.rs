@@ -311,7 +311,7 @@ mod tests {
             "message-digest does not match the TSTInfo"
         );
 
-        let gen_time = crate::TimestampToken::from_der(&token, hash)
+        let gen_time = crate::timestamp::TimestampToken::from_der(&token, hash)
             .unwrap()
             .gen_time()
             .unwrap();

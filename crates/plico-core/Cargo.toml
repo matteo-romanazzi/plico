@@ -18,6 +18,12 @@ cms = "0.2"
 der = "0.7"
 x509-cert = "0.2"
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "alloc", "std"] }
-rustls-pki-types = "1"
+rustls-pki-types = { version = "1", features = ["std"] }
+rustls-native-certs = "0.8"
+tempfile = "3"
+ureq = "3"
 x509-ocsp = { version = "0.2", features = ["builder"] }
 sha1 = "0.10"
+
+[target."cfg(windows)".dependencies]
+schannel = "0.1"
