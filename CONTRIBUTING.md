@@ -1,6 +1,9 @@
 # Contributing
 
-The project is a work in progress.
+Plico is a small project with one maintainer, so replies may be slow. For a
+large change, open an issue first. Features belong in `plico-core`; the command
+line (`plico-cli`) stays a thin adapter. The bundle format is meant to stay
+stable through 1.x, so a change to it needs a clear reason.
 
 Before opening a pull request, make sure these pass:
 
