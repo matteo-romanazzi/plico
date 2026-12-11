@@ -27,7 +27,7 @@ work=$(mktemp -d)
 cd "$work"
 ZT="$(native "$here")/ziptool.py"
 srv=
-cleanup() { [ -n "$srv" ] && { kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null; }; cd /; rm -rf "$work" 2>/dev/null; true; }
+cleanup() { [ -n "$srv" ] && { kill "$srv" 2>/dev/null; wait "$srv" 2>/dev/null || true; }; cd /; rm -rf "$work" 2>/dev/null; true; }
 trap cleanup EXIT
 
 passed=0
