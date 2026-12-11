@@ -1,10 +1,10 @@
-//! Revocation evidence for the signer certificate (RFC 6960, OCSP).
+//! Revocation evidence for the certificates of a chain (RFC 6960, OCSP).
 //!
-//! The idea: right after stamping, ask the issuer "is this time-stamping
-//! certificate still good?", and keep the signed answer next to the token. Years
-//! later it shows, offline, that the certificate was not revoked then.
+//! The idea: right after stamping, ask the issuer of each certificate below the
+//! root "is this certificate still good?", and keep the signed answers next to
+//! the token. Years later they show, offline, that nothing in the chain was
+//! revoked then.
 //!
-//! Only the signer certificate is covered, not the intermediates above it.
 //! Answers may be signed by the issuer itself or by a responder certificate the
 //! issuer issued for the purpose (RFC 6960 section 4.2.2.2).
 //! A response only proves anything about the stamp if it was produced **after**
@@ -27,7 +27,7 @@ use x509_ocsp::{
 };
 
 use crate::Error;
-use crate::verify::Verified;
+use crate::verify::Link;
 
 const AUTHORITY_INFO_ACCESS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.1");
 const ID_AD_OCSP: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1");
@@ -96,8 +96,8 @@ fn sequence_contents(der: &[u8]) -> Result<&[u8], Error> {
     der.get(2 + length_bytes..).ok_or_else(bad)
 }
 
-impl Verified {
-    /// The question to ask the issuer's responder, or `None` when the signer
+impl Link {
+    /// The question to ask the issuer's responder, or `None` when the
     /// certificate names no responder.
     pub(crate) fn ocsp_query(&self) -> Result<Option<OcspQuery>, Error> {
         let Some(url) = self.ocsp_url.clone() else {
@@ -121,7 +121,7 @@ impl Verified {
         Ok(Some(OcspQuery { url, body }))
     }
 
-    /// The `CertID` naming the signer certificate, hashed with `algorithm`.
+    /// The `CertID` naming this certificate, hashed with `algorithm`.
     fn cert_id(&self, algorithm: ObjectIdentifier) -> Result<CertId, Error> {
         let name = self
             .issuer_name
@@ -149,7 +149,7 @@ impl Verified {
         })
     }
 
-    /// Checks an OCSP response against the verified signer certificate:
+    /// Checks an OCSP response against this certificate of a verified path:
     /// well formed, signed by the issuer, about this certificate, and "good".
     /// Needs no network and no clock, so it still works long after the
     /// certificates expire.
@@ -297,6 +297,22 @@ impl Verified {
             .to_vec())
     }
 
+    /// Whether a stored response says anything about this certificate. Nothing
+    /// is verified here; it only pairs answers with certificates.
+    pub(crate) fn is_named_by(&self, response: &[u8]) -> bool {
+        let basic = OcspResponse::from_der(response)
+            .ok()
+            .and_then(|parsed| parsed.response_bytes)
+            .and_then(|bytes| BasicOcspResponse::from_der(bytes.response.as_bytes()).ok());
+        basic.is_some_and(|basic| {
+            basic
+                .tbs_response_data
+                .responses
+                .iter()
+                .any(|single| self.names(&single.cert_id))
+        })
+    }
+
     fn names(&self, id: &CertId) -> bool {
         self.cert_id(id.hash_algorithm.oid).is_ok_and(|expected| {
             expected.issuer_name_hash == id.issuer_name_hash
@@ -320,15 +336,16 @@ mod tests {
     /// What `openssl ocsp -no_nonce` sends for the signer certificate.
     const OPENSSL_REQUEST: &[u8] = include_bytes!("fixtures/digicert-ocsp.req");
 
-    fn verified() -> Verified {
-        verify(TOKEN, &[ROOT.to_vec()]).unwrap()
+    /// The signer certificate of the DigiCert token.
+    fn signer() -> Link {
+        verify(TOKEN, &[ROOT.to_vec()]).unwrap().links.remove(0)
     }
 
     use crate::error::why as message;
 
     #[test]
     fn the_request_matches_what_openssl_sends() {
-        let query = verified().ocsp_query().unwrap().unwrap();
+        let query = signer().ocsp_query().unwrap().unwrap();
         assert_eq!(query.url, "http://ocsp.digicert.com");
         assert_eq!(query.body, OPENSSL_REQUEST);
     }
@@ -340,12 +357,12 @@ mod tests {
             .unwrap();
         let ca = include_bytes!("fixtures/ca.der").to_vec();
         let verified = verify(local.der(), &[ca]).unwrap();
-        assert!(verified.ocsp_query().unwrap().is_none());
+        assert!(verified.links[0].ocsp_query().unwrap().is_none());
     }
 
     #[test]
     fn a_genuine_answer_is_good_but_predates_the_stamp() {
-        let revocation = verified().check_revocation(ANSWER).unwrap();
+        let revocation = signer().check_revocation(ANSWER).unwrap();
         assert_eq!(revocation.produced_at, "2026-12-06T00:02:02Z");
         assert_eq!(
             revocation.next_update.as_deref(),
@@ -358,7 +375,7 @@ mod tests {
 
     #[test]
     fn an_answer_produced_after_the_stamp_covers_it() {
-        let mut verified = verified();
+        let mut verified = signer();
         verified.gen_time -= std::time::Duration::from_secs(24 * 3600);
         let revocation = verified.check_revocation(ANSWER).unwrap();
         assert!(revocation.covers_stamp);
@@ -368,12 +385,30 @@ mod tests {
     #[test]
     fn an_answer_about_another_certificate_is_refused() {
         // Signed by the root, about the intermediate: not the signer's issuer.
-        assert!(verified().check_revocation(OTHER_ANSWER).is_err());
+        assert!(signer().check_revocation(OTHER_ANSWER).is_err());
+    }
+
+    #[test]
+    fn the_intermediate_is_checked_against_its_own_issuer() {
+        let links = verify(TOKEN, &[ROOT.to_vec()]).unwrap().links;
+        assert_eq!(links.len(), 2, "the signer and one intermediate");
+        assert!(links[1].check_revocation(OTHER_ANSWER).is_ok());
+        assert!(links[1].check_revocation(ANSWER).is_err());
+    }
+
+    #[test]
+    fn answers_are_paired_with_the_certificate_they_name() {
+        let links = verify(TOKEN, &[ROOT.to_vec()]).unwrap().links;
+        assert!(links[0].is_named_by(ANSWER));
+        assert!(!links[0].is_named_by(OTHER_ANSWER));
+        assert!(links[1].is_named_by(OTHER_ANSWER));
+        assert!(!links[1].is_named_by(ANSWER));
+        assert!(!links[1].is_named_by(b"junk"));
     }
 
     #[test]
     fn a_changed_answer_is_refused() {
-        let verified = verified();
+        let verified = signer();
         // Flip a bit in the signature (the last bytes before the end).
         let mut changed = ANSWER.to_vec();
         let at = changed.len() - 20;
@@ -398,7 +433,7 @@ mod tests {
 
     #[test]
     fn junk_is_refused() {
-        let verified = verified();
+        let verified = signer();
         assert!(verified.check_revocation(b"junk").is_err());
         assert!(verified.check_revocation(&ANSWER[..100]).is_err());
         // responseStatus tryLater with no body.

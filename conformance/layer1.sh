@@ -96,8 +96,8 @@ expect_ok "plico stamp (second file, used for swaps)" plico_stamp other.txt --ts
 
 echo "== the bundle, read by tools that are not Plico"
 "$PY" "$ZT" list note.plico | cut -d' ' -f1 | sort | tr '\n' ' ' > entries.txt
-if grep -qE '^(container.asics.age timestamp.tst|container.asics.age ocsp.der timestamp.tst) $' entries.txt; then
-  ok "bundle holds only timestamp.tst, container.asics.age and optionally ocsp.der"
+if grep -qE '^container.asics.age (ocsp-[0-9]+.der )*timestamp.tst $' entries.txt; then
+  ok "bundle holds only timestamp.tst, container.asics.age and any ocsp-N.der"
 else fail "unexpected bundle entries" "$(cat entries.txt)"; fi
 
 "$PY" "$ZT" extract note.plico timestamp.tst clear.tst
