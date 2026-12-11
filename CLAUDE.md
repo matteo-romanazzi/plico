@@ -29,7 +29,7 @@ cargo fmt --all -- --check
 `plico stamp` and `plico verify` work end to end. Timestamping is
 work-in-progress: the token's status, hash and nonce are checked, but its
 signature and certificate chain are verified (`verify.rs`, on `rustls-webpki`)
-at the token's own time. An OCSP answer for the signer certificate is stored and
-checked offline (`ocsp.rs`); it may predate the stamp until `plico upgrade`.
-Intermediates are not covered. Tried against eight public authorities (see
+at the token's own time. OCSP answers for every certificate below the root are
+stored and checked offline (`ocsp.rs`); they may predate the stamp until
+`plico upgrade`. CRLs are not read. Tried against eight public authorities (see
 the README table); SHA-1 and ECDSA-SHA-512 signers are refused.

@@ -4,7 +4,10 @@ use std::fmt;
 
 use crate::Error;
 use crate::ocsp::Revocation;
-use crate::ops::{Checked, Postmark, StampRevocation, Stamped, Upgrade};
+use crate::ops::{
+    Certificate, Checked, Postmark, StampRevocation, Stamped, StoredRevocation, Upgrade,
+    UpgradeRevocation,
+};
 
 fn signature(f: &mut fmt::Formatter<'_>, signer: &str) -> fmt::Result {
     // The subject comes from a certificate, so print it escaped.
@@ -15,7 +18,7 @@ fn signature(f: &mut fmt::Formatter<'_>, signer: &str) -> fmt::Result {
 fn revocation(f: &mut fmt::Formatter<'_>, revocation: &Revocation, fresh: bool) -> fmt::Result {
     writeln!(
         f,
-        "revocation  certificate was good as of {} (answer produced {}{})",
+        "            good as of {} (answer produced {}{})",
         revocation.this_update,
         revocation.produced_at,
         if fresh { ", just fetched" } else { "" },
@@ -39,6 +42,12 @@ fn revocation(f: &mut fmt::Formatter<'_>, revocation: &Revocation, fresh: bool) 
     }
 }
 
+/// The line that says which certificate the lines below are about.
+fn about<R>(f: &mut fmt::Formatter<'_>, certificate: &Certificate<R>) -> fmt::Result {
+    // The subject comes from a certificate, so print it escaped.
+    writeln!(f, "revocation  of {:?}", certificate.subject)
+}
+
 fn hash(f: &mut fmt::Formatter<'_>, sha256: &[u8; 32]) -> fmt::Result {
     write!(f, "sha256     ")?;
     for byte in sha256 {
@@ -51,20 +60,24 @@ fn hash(f: &mut fmt::Formatter<'_>, sha256: &[u8; 32]) -> fmt::Result {
 fn judgement(
     f: &mut fmt::Formatter<'_>,
     signed: &Result<String, Error>,
-    stored: &Option<Result<Revocation, Error>>,
+    certificates: &[Certificate<StoredRevocation>],
 ) -> fmt::Result {
     match signed {
         Err(error) => writeln!(f, "signature  NOT verified: {error}"),
         Ok(signer) => {
             signature(f, signer)?;
-            match stored {
-                None => writeln!(
-                    f,
-                    "revocation  none stored; upgrading can add it while the responder still answers"
-                ),
-                Some(Ok(answer)) => revocation(f, answer, false),
-                Some(Err(error)) => writeln!(f, "revocation  NOT verified: {error}"),
+            for certificate in certificates {
+                about(f, certificate)?;
+                match &certificate.revocation {
+                    None => writeln!(
+                        f,
+                        "            none stored; upgrading can add it if a responder answers"
+                    )?,
+                    Some(Ok(answer)) => revocation(f, answer, false)?,
+                    Some(Err(error)) => writeln!(f, "            NOT verified: {error}")?,
+                }
             }
+            Ok(())
         }
     }
 }
@@ -82,23 +95,25 @@ impl fmt::Display for Stamped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(f, "time       {} (authority's claim)", self.time)?;
         signature(f, &self.signer)?;
-        match &self.revocation {
-            StampRevocation::Stored(stored) => revocation(f, stored, true),
-            StampRevocation::Skipped => writeln!(f, "revocation  skipped"),
-            StampRevocation::NoResponder => {
-                writeln!(
+        for certificate in &self.certificates {
+            about(f, certificate)?;
+            match &certificate.revocation {
+                StampRevocation::Stored(stored) => revocation(f, stored, true)?,
+                StampRevocation::Skipped => writeln!(f, "            skipped")?,
+                StampRevocation::NoResponder => writeln!(
                     f,
-                    "revocation  none stored: the certificate names no responder"
-                )
-            }
-            StampRevocation::Failed(error) => {
-                writeln!(f, "revocation  NOT stored: {error}")?;
-                writeln!(
-                    f,
-                    "            the stamp is still valid; upgrade the bundle later"
-                )
+                    "            none stored: the certificate names no responder"
+                )?,
+                StampRevocation::Failed(error) => {
+                    writeln!(f, "            NOT stored: {error}")?;
+                    writeln!(
+                        f,
+                        "            the stamp is still valid; upgrade the bundle later"
+                    )?;
+                }
             }
         }
+        Ok(())
     }
 }
 
@@ -113,7 +128,7 @@ impl fmt::Display for Checked {
             f,
             "the token covers the file and its timestamp salt, and matches the plaintext copy"
         )?;
-        judgement(f, &self.signature, &self.revocation)
+        judgement(f, &self.signature, &self.certificates)
     }
 }
 
@@ -121,7 +136,7 @@ impl fmt::Display for Postmark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         hash(f, &self.sha256)?;
         writeln!(f, "time       {} (authority's claim)", self.time)?;
-        judgement(f, &self.signature, &self.revocation)?;
+        judgement(f, &self.signature, &self.certificates)?;
         writeln!(
             f,
             "NOT checked: that the sealed file is the one stamped (that needs the password)"
@@ -131,26 +146,41 @@ impl fmt::Display for Postmark {
 
 impl fmt::Display for Upgrade {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Upgrade::Updated {
-                signer,
-                revocation: fresh,
-                ..
-            } => {
-                signature(f, signer)?;
-                revocation(f, fresh, true)
-            }
-            Upgrade::Unchanged {
-                signer,
-                revocation: old,
-            } => {
-                signature(f, signer)?;
-                writeln!(
-                    f,
-                    "revocation  the responder has nothing newer than what is stored"
-                )?;
-                revocation(f, old, false)
+        let (Upgrade::Updated {
+            signer,
+            certificates,
+            ..
+        }
+        | Upgrade::Unchanged {
+            signer,
+            certificates,
+        }) = self;
+        signature(f, signer)?;
+        for certificate in certificates {
+            about(f, certificate)?;
+            match &certificate.revocation {
+                UpgradeRevocation::Updated(fresh) => revocation(f, fresh, true)?,
+                UpgradeRevocation::Unchanged(stored) => {
+                    writeln!(
+                        f,
+                        "            the responder has nothing newer than what is stored"
+                    )?;
+                    revocation(f, stored, false)?;
+                }
+                UpgradeRevocation::NoResponder { stored } => {
+                    writeln!(f, "            the certificate names no responder")?;
+                    if let Some(stored) = stored {
+                        revocation(f, stored, false)?;
+                    }
+                }
+                UpgradeRevocation::Failed { error, stored } => {
+                    writeln!(f, "            NOT updated: {error}")?;
+                    if let Some(stored) = stored {
+                        revocation(f, stored, false)?;
+                    }
+                }
             }
         }
+        Ok(())
     }
 }

@@ -1,12 +1,12 @@
-//! The two HTTP calls Plico makes: to the timestamp authority and to the
-//! OCSP responder.
+//! The HTTP calls Plico makes: to the timestamp authority and to OCSP
+//! responders.
 
 use std::time::Duration;
 
 use crate::Error;
 use crate::ocsp::Revocation;
 use crate::timestamp::{TimestampRequest, TimestampToken};
-use crate::verify::Verified;
+use crate::verify::Link;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest reply accepted from a timestamp authority.
@@ -41,10 +41,8 @@ pub(crate) fn request_token(url: &str, hash: [u8; 32]) -> Result<TimestampToken,
 
 /// Asks the responder and checks its answer. `None` when the certificate names
 /// no responder.
-pub(crate) fn fetch_revocation(
-    verified: &Verified,
-) -> Result<Option<(Vec<u8>, Revocation)>, Error> {
-    let Some(query) = verified.ocsp_query()? else {
+pub(crate) fn fetch_revocation(link: &Link) -> Result<Option<(Vec<u8>, Revocation)>, Error> {
+    let Some(query) = link.ocsp_query()? else {
         return Ok(None);
     };
     let answer = post(
@@ -53,6 +51,6 @@ pub(crate) fn fetch_revocation(
         &query.body,
         MAX_OCSP_REPLY,
     )?;
-    let revocation = verified.check_revocation(&answer)?;
+    let revocation = link.check_revocation(&answer)?;
     Ok(Some((answer, revocation)))
 }

@@ -9,7 +9,7 @@ pub enum Error {
     Timestamp(&'static str),
     /// The authority's signature or certificate chain does not check out.
     Signature(&'static str),
-    /// The issuer says the certificate is revoked.
+    /// An issuer says a certificate in the chain is revoked.
     Revoked,
     /// The revocation answer is missing, invalid or says the certificate is bad.
     Revocation(&'static str),
@@ -29,7 +29,7 @@ pub enum Error {
     Trust(&'static str),
     /// The authority replied with a token that does not check out.
     Refused(Box<Error>),
-    /// The signer certificate names no OCSP responder.
+    /// No certificate in the chain names an OCSP responder.
     NoResponder,
     /// A note with nothing in it.
     EmptyNote,
@@ -41,7 +41,7 @@ impl fmt::Display for Error {
             Error::Random => f.write_str("the system random generator failed"),
             Error::Timestamp(why) => write!(f, "timestamp: {why}"),
             Error::Signature(why) => write!(f, "signature: {why}"),
-            Error::Revoked => f.write_str("the signer certificate is REVOKED"),
+            Error::Revoked => f.write_str("a certificate in the chain is REVOKED"),
             Error::Revocation(why) => write!(f, "revocation: {why}"),
             Error::Container(why) => write!(f, "container: {why}"),
             Error::Encrypt => f.write_str("encryption failed"),
@@ -52,7 +52,9 @@ impl fmt::Display for Error {
             Error::Network(why) | Error::Io(why) => f.write_str(why),
             Error::Trust(why) => write!(f, "trust: {why}"),
             Error::Refused(why) => write!(f, "the authority's reply was refused: {why}"),
-            Error::NoResponder => f.write_str("the signer certificate names no OCSP responder"),
+            Error::NoResponder => {
+                f.write_str("no certificate in the chain names an OCSP responder")
+            }
             Error::EmptyNote => f.write_str("nothing was written, so nothing was stamped"),
         }
     }

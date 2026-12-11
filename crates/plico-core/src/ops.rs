@@ -7,6 +7,7 @@ use zeroize::Zeroizing;
 
 use crate::ocsp::Revocation;
 use crate::trust::Trust;
+use crate::verify::Link;
 use crate::{Error, bundle, net, package, timestamp, verify as signature};
 
 /// How to stamp.
@@ -14,7 +15,7 @@ pub struct StampConfig {
     /// Address of an RFC 3161 timestamp authority.
     pub tsa_url: String,
     pub trust: Trust,
-    /// Whether to ask the OCSP responder about the signer certificate.
+    /// Whether to ask the OCSP responders about the certificate chain.
     pub ocsp: bool,
 }
 
@@ -27,8 +28,19 @@ pub struct Stamped {
     /// The signer certificate's subject. It comes from a certificate, so escape
     /// it before showing it.
     pub signer: String,
-    pub revocation: StampRevocation,
+    /// Every certificate below the root, signer first.
+    pub certificates: Vec<Certificate<StampRevocation>>,
 }
+
+/// One certificate of the chain, with what is known about its revocation.
+pub struct Certificate<R> {
+    /// The certificate's subject. Escape it before showing it.
+    pub subject: String,
+    pub revocation: R,
+}
+
+/// The check of a certificate's stored OCSP answer, or `None` if there is none.
+pub type StoredRevocation = Option<Result<Revocation, Error>>;
 
 /// What happened about revocation evidence while stamping.
 pub enum StampRevocation {
@@ -55,27 +67,29 @@ pub struct Checked {
     pub time: String,
     /// The signer's subject if the signature and chain check out.
     pub signature: Result<String, Error>,
-    /// The check of the stored OCSP answer. `None` if there is none, or if the
-    /// signature failed.
-    pub revocation: Option<Result<Revocation, Error>>,
+    /// Every certificate below the root, signer first, with its stored
+    /// revocation evidence. Empty if the signature failed.
+    pub certificates: Vec<Certificate<StoredRevocation>>,
 }
 
 impl Checked {
     /// Why the bundle must not be trusted, or `None` if everything checks out.
     pub fn problem(&self) -> Option<String> {
-        problem(&self.signature, &self.revocation)
+        problem(&self.signature, &self.certificates)
     }
 }
 
 fn problem(
     signature: &Result<String, Error>,
-    revocation: &Option<Result<Revocation, Error>>,
+    certificates: &[Certificate<StoredRevocation>],
 ) -> Option<String> {
-    match (signature, revocation) {
-        (Err(error), _) => Some(error.to_string()),
-        (Ok(_), Some(Err(_))) => Some("the stored revocation answer did not check out".into()),
-        _ => None,
+    if let Err(error) = signature {
+        return Some(error.to_string());
     }
+    certificates
+        .iter()
+        .any(|certificate| matches!(certificate.revocation, Some(Err(_))))
+        .then(|| "a stored revocation answer did not check out".into())
 }
 
 /// What is visible on the outside of a bundle, checked without the password.
@@ -90,30 +104,45 @@ pub struct Postmark {
     pub time: String,
     /// The signer's subject if the signature and chain check out.
     pub signature: Result<String, Error>,
-    /// The check of the stored OCSP answer. `None` if there is none, or if the
-    /// signature failed.
-    pub revocation: Option<Result<Revocation, Error>>,
+    /// Every certificate below the root, signer first, with its stored
+    /// revocation evidence. Empty if the signature failed.
+    pub certificates: Vec<Certificate<StoredRevocation>>,
 }
 
 impl Postmark {
     /// Why the postmark must not be trusted, or `None` if it checks out.
     pub fn problem(&self) -> Option<String> {
-        problem(&self.signature, &self.revocation)
+        problem(&self.signature, &self.certificates)
     }
 }
 
 /// The outcome of [`upgrade`]. `Display` gives the standard summary.
 pub enum Upgrade {
-    /// A newer answer was found; save `bundle` over the old one.
+    /// At least one newer answer was found; save `bundle` over the old one.
     Updated {
         signer: String,
         bundle: Vec<u8>,
-        revocation: Revocation,
+        certificates: Vec<Certificate<UpgradeRevocation>>,
     },
-    /// The responder has nothing newer than what is stored.
+    /// The responders have nothing newer than what is stored.
     Unchanged {
         signer: String,
-        revocation: Revocation,
+        certificates: Vec<Certificate<UpgradeRevocation>>,
+    },
+}
+
+/// What [`upgrade`] did about one certificate.
+pub enum UpgradeRevocation {
+    /// A newer answer, now stored.
+    Updated(Revocation),
+    /// The responder has nothing newer than the stored answer.
+    Unchanged(Revocation),
+    /// The certificate names no responder.
+    NoResponder { stored: Option<Revocation> },
+    /// No answer could be fetched; anything stored is kept.
+    Failed {
+        error: Error,
+        stored: Option<Revocation>,
     },
 }
 
@@ -124,7 +153,8 @@ pub fn default_bundle_name(file_name: &str) -> String {
 
 /// Timestamps `data` and seals it as a bundle. The authority is sent the hash
 /// of the file packed with a random salt, not of the file itself. Nothing is
-/// returned for a token that does not check out, or for a revoked certificate.
+/// returned for a token that does not check out, or if any certificate in its
+/// chain is revoked.
 pub fn stamp(
     name: &str,
     data: &[u8],
@@ -137,30 +167,37 @@ pub fn stamp(
     let verified =
         signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
 
-    // A revoked certificate stops the stamp. Any other trouble with revocation
-    // is reported and the stamp goes ahead: it stays valid, and `upgrade` can
-    // add the answer later.
-    let mut answer = None;
-    let revocation = if !config.ocsp {
-        StampRevocation::Skipped
-    } else {
-        match net::fetch_revocation(&verified) {
-            Ok(Some((bytes, revocation))) => {
-                answer = Some(bytes);
-                StampRevocation::Stored(revocation)
+    // A revoked certificate anywhere in the chain stops the stamp. Any other
+    // trouble with revocation is reported and the stamp goes ahead: it stays
+    // valid, and `upgrade` can add the answer later.
+    let mut answers = Vec::new();
+    let mut certificates = Vec::new();
+    for link in &verified.links {
+        let revocation = if !config.ocsp {
+            StampRevocation::Skipped
+        } else {
+            match net::fetch_revocation(link) {
+                Ok(Some((bytes, revocation))) => {
+                    answers.push(bytes);
+                    StampRevocation::Stored(revocation)
+                }
+                Ok(None) => StampRevocation::NoResponder,
+                Err(Error::Revoked) => return Err(Error::Revoked),
+                Err(error) => StampRevocation::Failed(error),
             }
-            Ok(None) => StampRevocation::NoResponder,
-            Err(Error::Revoked) => return Err(Error::Revoked),
-            Err(error) => StampRevocation::Failed(error),
-        }
-    };
+        };
+        certificates.push(Certificate {
+            subject: link.subject.clone(),
+            revocation,
+        });
+    }
 
-    let bundle = crate::seal(package::NAME, &packed, &token, answer.as_deref(), password)?;
+    let bundle = crate::seal(package::NAME, &packed, &token, &answers, password)?;
     Ok(Stamped {
         bundle,
         time: token.gen_time()?,
         signer: verified.signer,
-        revocation,
+        certificates,
     })
 }
 
@@ -197,32 +234,44 @@ fn note_name(bundle_name: &str) -> Result<String, Error> {
     })
 }
 
-/// Checks the token and the stored OCSP answer on the outside of a bundle.
+/// Checks the token and the stored OCSP answers on the outside of a bundle.
 /// Needs no password, works offline and never reads the sealed part, so it is
 /// as quick for a large file as for a small one.
 pub fn check<R: Read + Seek>(bundle: R, trust: &Trust) -> Result<Postmark, Error> {
     let roots = trust.roots()?;
     let clear = bundle::read_clear(bundle)?;
     let (time, sha256) = timestamp::claims(&clear.token)?;
-    let (signature, revocation) = judge(&clear.token, clear.ocsp.as_deref(), &roots);
+    let (signature, certificates) = judge(&clear.token, &clear.ocsp, &roots);
     Ok(Postmark {
         sha256,
         time,
         signature,
-        revocation,
+        certificates,
     })
 }
 
-type Judgement = (Result<String, Error>, Option<Result<Revocation, Error>>);
+type Judgement = (Result<String, Error>, Vec<Certificate<StoredRevocation>>);
 
-/// Checks a token's signature and, if that holds, the OCSP answer.
-fn judge(token: &[u8], ocsp: Option<&[u8]>, roots: &[Vec<u8>]) -> Judgement {
+/// Checks a token's signature and, if that holds, the stored OCSP answers.
+fn judge(token: &[u8], answers: &[Vec<u8>], roots: &[Vec<u8>]) -> Judgement {
     match signature::verify(token, roots) {
         Ok(verified) => {
-            let revocation = ocsp.map(|answer| verified.check_revocation(answer));
-            (Ok(verified.signer), revocation)
+            let certificates = verified
+                .links
+                .iter()
+                .map(|link| Certificate {
+                    subject: link.subject.clone(),
+                    // An answer about a certificate that is not in this path is
+                    // ignored: other trusted roots can give another path.
+                    revocation: answers
+                        .iter()
+                        .find(|answer| link.is_named_by(answer))
+                        .map(|answer| link.check_revocation(answer)),
+                })
+                .collect();
+            (Ok(verified.signer), certificates)
         }
-        Err(error) => (Err(error), None),
+        Err(error) => (Err(error), Vec::new()),
     }
 }
 
@@ -235,41 +284,112 @@ pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, E
     }
     let (name, data) = package::read(&opened.data, crate::MAX_DATA)?;
     let time = opened.token.gen_time()?;
-    let (signature, revocation) = judge(opened.token.der(), opened.ocsp.as_deref(), &roots);
+    let (signature, certificates) = judge(opened.token.der(), &opened.ocsp, &roots);
     Ok(Checked {
         sha256: *opened.token.hash(),
         name,
         data,
         time,
         signature,
-        revocation,
+        certificates,
     })
 }
 
-/// Asks the responder about the signer certificate again and keeps the newer
-/// answer. Needs no password.
+/// Asks the responders about every certificate again and keeps the newer
+/// answers. Needs no password. Fails if any certificate is revoked, or if not a
+/// single answer could be fetched.
 pub fn upgrade(bundle: &[u8], trust: &Trust) -> Result<Upgrade, Error> {
     let roots = trust.roots()?;
     let evidence = crate::bundled_evidence(bundle)?;
     let verified = signature::verify(&evidence.token, &roots)?;
+    let refreshed = refresh(&verified.links, evidence.ocsp, net::fetch_revocation)?;
+    let signer = verified.signer;
+    let certificates = refreshed.certificates;
+    Ok(match refreshed.answers {
+        Some(answers) => Upgrade::Updated {
+            bundle: crate::replace_ocsp(bundle, &answers)?,
+            signer,
+            certificates,
+        },
+        None => Upgrade::Unchanged {
+            signer,
+            certificates,
+        },
+    })
+}
 
-    let Some((answer, fresh)) = net::fetch_revocation(&verified)? else {
-        return Err(Error::NoResponder);
-    };
-    if let Some(old) = &evidence.ocsp {
-        let old = verified.check_revocation(old)?;
-        if fresh.this_update <= old.this_update {
-            return Ok(Upgrade::Unchanged {
-                signer: verified.signer,
-                revocation: old,
-            });
-        }
+struct Refreshed {
+    certificates: Vec<Certificate<UpgradeRevocation>>,
+    /// The answers to store, if any of them is new.
+    answers: Option<Vec<Vec<u8>>>,
+}
+
+type Fetched = Result<Option<(Vec<u8>, Revocation)>, Error>;
+
+/// Fetches an answer for each link and keeps whichever is newer, that one or
+/// the stored one.
+fn refresh(
+    links: &[Link],
+    mut stored: Vec<Vec<u8>>,
+    fetch: impl Fn(&Link) -> Fetched,
+) -> Result<Refreshed, Error> {
+    let mut answers = Vec::new();
+    let mut certificates = Vec::new();
+    let mut changed = false;
+    for link in links {
+        let old_bytes = stored
+            .iter()
+            .position(|answer| link.is_named_by(answer))
+            .map(|index| stored.remove(index));
+        let old = old_bytes
+            .as_deref()
+            .map(|answer| link.check_revocation(answer))
+            .transpose()?;
+
+        let (keep, revocation) = match fetch(link) {
+            Ok(Some((bytes, fresh))) => match old {
+                Some(old) if fresh.this_update <= old.this_update => {
+                    (old_bytes, UpgradeRevocation::Unchanged(old))
+                }
+                _ => {
+                    changed = true;
+                    (Some(bytes), UpgradeRevocation::Updated(fresh))
+                }
+            },
+            Ok(None) => (old_bytes, UpgradeRevocation::NoResponder { stored: old }),
+            Err(Error::Revoked) => return Err(Error::Revoked),
+            Err(error) => (old_bytes, UpgradeRevocation::Failed { error, stored: old }),
+        };
+        answers.extend(keep);
+        certificates.push(Certificate {
+            subject: link.subject.clone(),
+            revocation,
+        });
     }
 
-    Ok(Upgrade::Updated {
-        bundle: crate::replace_ocsp(bundle, &answer)?,
-        signer: verified.signer,
-        revocation: fresh,
+    let answered = certificates.iter().any(|certificate| {
+        matches!(
+            certificate.revocation,
+            UpgradeRevocation::Updated(_) | UpgradeRevocation::Unchanged(_)
+        )
+    });
+    if !answered {
+        let failure =
+            certificates
+                .into_iter()
+                .find_map(|certificate| match certificate.revocation {
+                    UpgradeRevocation::Failed { error, .. } => Some(error),
+                    _ => None,
+                });
+        return Err(failure.unwrap_or(Error::NoResponder));
+    }
+
+    // Answers for another path are kept, as far as there is room.
+    answers.extend(stored);
+    answers.truncate(bundle::MAX_ANSWERS);
+    Ok(Refreshed {
+        certificates,
+        answers: changed.then_some(answers),
     })
 }
 
@@ -306,7 +426,7 @@ mod tests {
         use crate::timestamp::tests::{NOTE_REPLY, recorded_request};
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
         let sealed = vec![0u8; 8 << 20];
-        let bytes = bundle::write(token.der(), None, &sealed).unwrap();
+        let bytes = bundle::write(token.der(), &[], &sealed).unwrap();
         let trust = Trust::Roots(include_bytes!("fixtures/ca.der").to_vec());
 
         let mut count = 0;
@@ -317,6 +437,85 @@ mod tests {
         assert_eq!(&postmark.sha256, token.hash());
         assert_eq!(postmark.time, token.gen_time().unwrap());
         assert!(count < 1 << 20, "read {count} bytes");
+    }
+
+    const ANSWER: &[u8] = include_bytes!("fixtures/digicert.ocsp");
+    const INTERMEDIATE_ANSWER: &[u8] = include_bytes!("fixtures/digicert-intermediate.ocsp");
+
+    /// The signer and the intermediate of the DigiCert token.
+    fn links() -> Vec<Link> {
+        let root = include_bytes!("fixtures/digicert-root.der").to_vec();
+        signature::verify(include_bytes!("fixtures/digicert.tst"), &[root])
+            .unwrap()
+            .links
+    }
+
+    /// Plays the responders, answering from the fixtures.
+    fn respond(link: &Link) -> Fetched {
+        let answer = [ANSWER, INTERMEDIATE_ANSWER]
+            .into_iter()
+            .find(|answer| link.is_named_by(answer))
+            .unwrap();
+        Ok(Some((answer.to_vec(), link.check_revocation(answer)?)))
+    }
+
+    #[test]
+    fn upgrading_collects_an_answer_for_every_certificate() {
+        let refreshed = refresh(&links(), Vec::new(), respond).unwrap();
+        assert_eq!(
+            refreshed.answers.unwrap(),
+            [ANSWER.to_vec(), INTERMEDIATE_ANSWER.to_vec()]
+        );
+    }
+
+    #[test]
+    fn upgrading_changes_nothing_without_newer_answers() {
+        // Stored in the other order: answers are paired by what they name.
+        let stored = vec![INTERMEDIATE_ANSWER.to_vec(), ANSWER.to_vec()];
+        let refreshed = refresh(&links(), stored, respond).unwrap();
+        assert!(refreshed.answers.is_none());
+        assert!(
+            refreshed
+                .certificates
+                .iter()
+                .all(|c| matches!(c.revocation, UpgradeRevocation::Unchanged(_)))
+        );
+    }
+
+    #[test]
+    fn one_unreachable_responder_does_not_stop_the_others() {
+        let links = links();
+        let refreshed = refresh(&links, Vec::new(), |link| {
+            if link.subject == links[0].subject {
+                Err(Error::Network("down".into()))
+            } else {
+                respond(link)
+            }
+        })
+        .unwrap();
+        assert_eq!(refreshed.answers.unwrap(), [INTERMEDIATE_ANSWER.to_vec()]);
+        assert!(matches!(
+            refreshed.certificates[0].revocation,
+            UpgradeRevocation::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn upgrading_fails_if_nothing_answers_or_anything_is_revoked() {
+        let links = links();
+        let down = refresh(&links, Vec::new(), |_| Err(Error::Network("down".into())));
+        assert!(matches!(down, Err(Error::Network(_))));
+        let silent = refresh(&links, Vec::new(), |_| Ok(None));
+        assert!(matches!(silent, Err(Error::NoResponder)));
+        // Revoked above the signer.
+        let revoked = refresh(&links, Vec::new(), |link| {
+            if link.subject == links[1].subject {
+                Err(Error::Revoked)
+            } else {
+                respond(link)
+            }
+        });
+        assert!(matches!(revoked, Err(Error::Revoked)));
     }
 
     #[test]

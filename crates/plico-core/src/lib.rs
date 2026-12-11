@@ -32,8 +32,9 @@ mod verify;
 pub use error::Error;
 pub use ocsp::Revocation;
 pub use ops::{
-    Checked, Postmark, StampConfig, StampRevocation, Stamped, Upgrade, check, check_note,
-    default_bundle_name, stamp, stamp_note, upgrade, verify,
+    Certificate, Checked, Postmark, StampConfig, StampRevocation, Stamped, StoredRevocation,
+    Upgrade, UpgradeRevocation, check, check_note, default_bundle_name, stamp, stamp_note, upgrade,
+    verify,
 };
 pub use storage::{ensure_absent, replace, save_new};
 pub use trust::Trust;
@@ -59,9 +60,8 @@ struct Opened {
     pub data: zeroize::Zeroizing<Vec<u8>>,
     /// The token, checked to cover `data`, with its signature not yet checked.
     pub token: TimestampToken,
-    /// The stored OCSP response for the signer certificate, if any. Not checked
-    /// here.
-    pub ocsp: Option<Vec<u8>>,
+    /// The stored OCSP responses. Not checked here.
+    pub ocsp: Vec<Vec<u8>>,
 }
 
 /// Packs `data` and its token as an ASiC-S container, encrypts it, and bundles
@@ -72,7 +72,7 @@ fn seal(
     name: &str,
     data: &[u8],
     token: &TimestampToken,
-    ocsp: Option<&[u8]>,
+    ocsp: &[Vec<u8>],
     password: &str,
 ) -> Result<Vec<u8>, Error> {
     if sha256::hash_bytes(data) != *token.hash() {
@@ -88,7 +88,7 @@ struct BundleEvidence {
     /// The token. Its hash is not compared with any file here, and its
     /// signature is unchecked.
     pub token: Vec<u8>,
-    pub ocsp: Option<Vec<u8>>,
+    pub ocsp: Vec<Vec<u8>>,
 }
 
 fn bundled_evidence(bundle: &[u8]) -> Result<BundleEvidence, Error> {
@@ -99,11 +99,11 @@ fn bundled_evidence(bundle: &[u8]) -> Result<BundleEvidence, Error> {
     })
 }
 
-/// A copy of the bundle with its OCSP response replaced. The encrypted part is
+/// A copy of the bundle with its OCSP responses replaced. The encrypted part is
 /// not touched, so no password is needed.
-fn replace_ocsp(bundle: &[u8], ocsp: &[u8]) -> Result<Vec<u8>, Error> {
+fn replace_ocsp(bundle: &[u8], ocsp: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
     let parts = bundle::read(bundle, MAX_SEALED)?;
-    bundle::write(&parts.token, Some(ocsp), &parts.sealed)
+    bundle::write(&parts.token, ocsp, &parts.sealed)
 }
 
 /// Decrypts a bundle and checks that its token covers its data and equals the
@@ -134,7 +134,8 @@ mod tests {
     #[test]
     fn seal_and_open_round_trip() {
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
-        let sealed = seal("note.txt", NOTE, &token, Some(b"ocsp"), "pw").unwrap();
+        let answers = [b"ocsp".to_vec()];
+        let sealed = seal("note.txt", NOTE, &token, &answers, "pw").unwrap();
         let opened = open(&sealed, "pw").unwrap();
 
         assert_eq!(opened.name, "note.txt");
@@ -143,14 +144,12 @@ mod tests {
         assert!(matches!(open(&sealed, "no"), Err(Error::Decrypt)));
         let evidence = bundled_evidence(&sealed).unwrap();
         assert_eq!(evidence.token, token.der());
-        assert_eq!(evidence.ocsp.as_deref(), Some(&b"ocsp"[..]));
-        assert_eq!(opened.ocsp.as_deref(), Some(&b"ocsp"[..]));
+        assert_eq!(evidence.ocsp, answers);
+        assert_eq!(opened.ocsp, answers);
 
-        let replaced = replace_ocsp(&sealed, b"newer").unwrap();
-        assert_eq!(
-            bundled_evidence(&replaced).unwrap().ocsp.as_deref(),
-            Some(&b"newer"[..])
-        );
+        let newer = [b"newer".to_vec(), b"another".to_vec()];
+        let replaced = replace_ocsp(&sealed, &newer).unwrap();
+        assert_eq!(bundled_evidence(&replaced).unwrap().ocsp, newer);
         assert_eq!(&**open(&replaced, "pw").unwrap().data, NOTE);
     }
 
@@ -159,13 +158,13 @@ mod tests {
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
         let container = asic::write("note.txt", NOTE, token.der()).unwrap();
         let sealed = seal::encrypt(&container, "pw").unwrap();
-        let bundle = bundle::write(b"other token", None, &sealed).unwrap();
+        let bundle = bundle::write(b"other token", &[], &sealed).unwrap();
         assert!(matches!(open(&bundle, "pw"), Err(Error::Container(_))));
     }
 
     #[test]
     fn refuses_a_token_for_other_data() {
         let token = recorded_request().accept(NOTE_REPLY).unwrap();
-        assert!(seal("note.txt", b"changed", &token, None, "pw").is_err());
+        assert!(seal("note.txt", b"changed", &token, &[], "pw").is_err());
     }
 }

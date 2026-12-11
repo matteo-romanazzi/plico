@@ -44,10 +44,21 @@ const EKU_TIME_STAMPING: &[u8] = &[0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x0
 pub struct Verified {
     /// The signer certificate's subject, as the certificate states it.
     pub signer: String,
-    /// What the revocation check needs, taken from the verified path.
+    /// Every certificate of the verified path below the root, signer first:
+    /// the ones whose revocation can be asked about.
+    pub(crate) links: Vec<Link>,
+}
+
+/// One certificate of the verified path, with what a revocation check needs.
+#[derive(Debug)]
+pub(crate) struct Link {
+    pub(crate) subject: String,
     pub(crate) serial: x509_cert::serial_number::SerialNumber,
     pub(crate) issuer_name: x509_cert::name::Name,
+    /// From the verified path, not from whatever the token embeds under a
+    /// matching name.
     pub(crate) issuer_key: x509_cert::spki::SubjectPublicKeyInfoOwned,
+    /// The stamp's time.
     pub(crate) gen_time: std::time::Duration,
     pub(crate) ocsp_url: Option<String>,
 }
@@ -177,19 +188,46 @@ pub fn verify(token: &[u8], roots: &[Vec<u8>]) -> Result<Verified, Error> {
         )
         .map_err(|_| fail("the certificate chain is not trusted for time stamping at that time"))?;
 
-    // The issuer's key comes from the verified path, not from whatever the
-    // token embeds under a matching name.
-    let issuer_key =
-        x509_cert::spki::SubjectPublicKeyInfoOwned::from_der(path.issuer_spki().as_ref())
-            .map_err(|_| fail("cannot read the issuer's key"))?;
-    let signer_cert = &embedded[signer_index];
+    // The path, signer first, and the key that issued each certificate in it:
+    // the next one up, and the root's for the last.
+    let mut certificates = vec![embedded[signer_index].clone()];
+    let mut issuer_keys = Vec::new();
+    for intermediate in path.intermediate_certificates() {
+        certificates.push(
+            Certificate::from_der(intermediate.der().as_ref())
+                .map_err(|_| fail("cannot read a certificate in the chain"))?,
+        );
+        issuer_keys.push(intermediate.subject_public_key_info().as_ref().to_vec());
+    }
+    issuer_keys.push(
+        // A trust anchor holds its key without the outer SEQUENCE.
+        der::Any::new(
+            der::Tag::Sequence,
+            path.anchor().subject_public_key_info.as_ref(),
+        )
+        .and_then(|key| key.to_der())
+        .map_err(|_| fail("cannot read the root's key"))?,
+    );
+
+    let links = certificates
+        .iter()
+        .zip(&issuer_keys)
+        .map(|(certificate, issuer_key)| {
+            Ok(Link {
+                subject: certificate.tbs_certificate.subject.to_string(),
+                serial: certificate.tbs_certificate.serial_number.clone(),
+                issuer_name: certificate.tbs_certificate.issuer.clone(),
+                issuer_key: x509_cert::spki::SubjectPublicKeyInfoOwned::from_der(issuer_key)
+                    .map_err(|_| fail("cannot read an issuer's key"))?,
+                gen_time: info.gen_time,
+                ocsp_url: crate::ocsp::ocsp_url(certificate),
+            })
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+
     Ok(Verified {
-        signer: signer_cert.tbs_certificate.subject.to_string(),
-        serial: signer_cert.tbs_certificate.serial_number.clone(),
-        issuer_name: signer_cert.tbs_certificate.issuer.clone(),
-        issuer_key,
-        gen_time: info.gen_time,
-        ocsp_url: crate::ocsp::ocsp_url(signer_cert),
+        signer: embedded[signer_index].tbs_certificate.subject.to_string(),
+        links,
     })
 }
 
@@ -358,7 +396,7 @@ mod tests {
             &[include_bytes!("fixtures/globalsign-root.der").to_vec()],
         )
         .unwrap();
-        let revocation = verified
+        let revocation = verified.links[0]
             .check_revocation(include_bytes!("fixtures/globalsign.ocsp"))
             .unwrap();
         assert!(!revocation.produced_at.is_empty());
@@ -366,7 +404,7 @@ mod tests {
         let mut changed = include_bytes!("fixtures/globalsign.ocsp").to_vec();
         let at = changed.len() / 2;
         changed[at] ^= 1;
-        assert!(verified.check_revocation(&changed).is_err());
+        assert!(verified.links[0].check_revocation(&changed).is_err());
     }
 
     #[test]
@@ -377,7 +415,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            message(verified.check_revocation(include_bytes!("fixtures/certum.ocsp"))),
+            message(verified.links[0].check_revocation(include_bytes!("fixtures/certum.ocsp"))),
             "the responder does not know the certificate"
         );
     }

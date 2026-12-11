@@ -30,7 +30,7 @@ bundle like stamp makes, at the path you give with -o or are asked for. The
 temporary file is deleted afterwards, but it was plaintext on disk meanwhile.
 
 check is the quick look at the postmark: it checks the authority's signature on
-the plaintext token, and the stored revocation answer, without the password and
+the plaintext token, and the stored revocation answers, without the password and
 without reading the encrypted part. It does not show that the file inside is the
 one that was stamped; verify does.
 
@@ -38,19 +38,19 @@ verify decrypts, checks that the token covers the file and equals the plaintext
 copy, and checks the authority's signature and certificate chain. With
 --extract it also writes the file.
 
-Right after stamping, the authority's certificate issuer is asked whether that
-certificate is still good (OCSP). The signed answer is stored in the bundle as
-ocsp.der, in the clear; it says nothing about your file. verify checks it
-offline. A responder may hand back a cached answer produced BEFORE your stamp,
-which is genuine but does not prove the certificate was good at that moment.
-upgrade (no password needed) asks again and replaces the answer once a newer one
-exists. --no-ocsp skips the step.
+Right after stamping, the issuer of each certificate in the authority's chain,
+below the root, is asked whether that certificate is still good (OCSP). The
+signed answers are stored in the bundle as ocsp-0.der, ocsp-1.der and so on, in
+the clear; they say nothing about your file. verify checks them offline. A
+responder may hand back a cached answer produced BEFORE your stamp, which is
+genuine but does not prove the certificate was good at that moment. upgrade (no
+password needed) asks again and keeps any newer answer; how soon there is one is
+up to the responder. --no-ocsp skips the step.
 
 The token's signature is checked against your operating system's trusted roots,
 or only against the certificates in --ca (PEM or DER) when you give it. The
-chain is judged at the token's own time. Only the signer certificate's
-revocation is covered, not the intermediates above it, and a trusted root does
-not make an authority a qualified one.
+chain is judged at the token's own time. A trusted root does not make an
+authority a qualified one.
 
 The password is prompted for. When standard input is not a terminal, the first
 line of standard input is used instead.";
