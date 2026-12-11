@@ -1,4 +1,4 @@
-//! Plico: timestamps a file with RFC 3161, packs it as an ASiC-S container,
+//! Plico: timestamps files with RFC 3161, packs them as an ASiC-S container,
 //! encrypts it with age and bundles it with a plaintext copy of the token. Every part is an existing
 //! standard format.
 //!
@@ -10,8 +10,8 @@
 //! - [`verify`] opens one and checks everything (offline);
 //! - [`upgrade`] fetches newer revocation evidence (goes online).
 //!
-//! They take and return bytes. Clients with file paths save with [`save_new`]
-//! and [`replace`].
+//! They take and return names and bytes, never paths. Clients with file paths
+//! save with [`save_new`], [`replace`] and [`extract`].
 
 mod asic;
 mod bundle;
@@ -36,12 +36,13 @@ pub use ops::{
     Upgrade, UpgradeRevocation, check, check_note, default_bundle_name, stamp, stamp_note, upgrade,
     verify,
 };
-pub use storage::{ensure_absent, replace, save_new};
+pub use package::{File, InputFile};
+pub use storage::{ensure_absent, extract, replace, save_new};
 pub use trust::Trust;
 
 use timestamp::TimestampToken;
 
-/// Largest file `verify` accepts.
+/// Largest total size of the files in one bundle.
 const MAX_DATA: u64 = 1 << 30;
 /// Largest data object `open` accepts: the file plus its salt and zip overhead.
 const MAX_PACKAGE: u64 = MAX_DATA + (1 << 18);

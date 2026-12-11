@@ -6,23 +6,24 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use plico_core::{StampConfig, Trust, Upgrade};
+use plico_core::{InputFile, StampConfig, Trust, Upgrade};
 use zeroize::Zeroizing;
 
 const USAGE: &str = "\
 Usage:
-  plico stamp <file> --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
+  plico stamp <file>... --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
   plico write --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
   plico check <bundle> [--ca <roots.pem>]
-  plico verify <bundle> [--extract <output>] [--ca <roots.pem>]
+  plico verify <bundle> [--extract <folder>] [--ca <roots.pem>]
   plico upgrade <bundle> [--ca <roots.pem>]
 
-stamp packs the file with a random timestamp salt, sends the SHA-256 of that
-package to a timestamp authority and writes a zip (<file>.plico by default)
-holding container.asics.age, the package and the token as an ASiC-S container
-encrypted with age (passphrase), and timestamp.tst, a plaintext copy of the
-token. Thanks to the salt, neither the authority nor someone holding the zip can
-confirm a guess about the file.
+stamp packs the files with a random timestamp salt, sends the SHA-256 of that
+package to a timestamp authority and writes a zip holding
+container.asics.age, the package and the token as an ASiC-S container encrypted
+with age (passphrase), and timestamp.tst, a plaintext copy of the token. One
+token covers all the files. With one file the zip is <file>.plico by default;
+with several, name it with -o. Thanks to the salt, neither the authority nor
+someone holding the zip can confirm a guess about the files.
 
 write opens your editor ($VISUAL, $EDITOR, else notepad or vi) on an empty
 temporary text file. When you close it, the text is stamped and saved as a
@@ -34,9 +35,9 @@ the plaintext token, and the stored revocation answers, without the password and
 without reading the encrypted part. It does not show that the file inside is the
 one that was stamped; verify does.
 
-verify decrypts, checks that the token covers the file and equals the plaintext
+verify decrypts, checks that the token covers the files and equals the plaintext
 copy, and checks the authority's signature and certificate chain. With
---extract it also writes the file.
+--extract it also writes the files into that folder.
 
 Right after stamping, the issuer of each certificate in the authority's chain,
 below the root, is asked whether that certificate is still good (OCSP). The
@@ -59,8 +60,8 @@ type CliResult = Result<(), Box<dyn Error>>;
 
 #[derive(Default)]
 struct Options {
-    /// The file to stamp, or the bundle to verify.
-    input: Option<PathBuf>,
+    /// The files to stamp, or the one bundle to work on.
+    inputs: Vec<PathBuf>,
     tsa: Option<String>,
     output: Option<PathBuf>,
     extract: Option<PathBuf>,
@@ -98,8 +99,7 @@ fn parse(args: &[&str]) -> Result<Command, String> {
             "--ca" => options.ca = Some(value(word)?.into()),
             "--no-ocsp" => options.no_ocsp = true,
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag}")),
-            input if options.input.is_none() => options.input = Some(input.into()),
-            _ => return Err("too many arguments".into()),
+            input => options.inputs.push(input.into()),
         }
     }
 
@@ -112,7 +112,7 @@ fn parse(args: &[&str]) -> Result<Command, String> {
             }
             .into());
         }
-        if input != options.input.is_some() {
+        if input == options.inputs.is_empty() {
             return Err(if input {
                 "a file argument is required"
             } else {
@@ -128,6 +128,9 @@ fn parse(args: &[&str]) -> Result<Command, String> {
         }
         Ok(())
     };
+    if name != "stamp" && options.inputs.len() > 1 {
+        return Err("too many arguments".into());
+    }
     match name {
         "stamp" => wants(true, true, false).map(|()| Command::Stamp(options)),
         "write" => wants(true, false, false).map(|()| Command::Write(options)),
@@ -192,22 +195,45 @@ fn main() -> ExitCode {
 }
 
 fn stamp(options: &Options) -> CliResult {
-    let file = options.input.as_deref().ok_or("a file is required")?;
-    let name = file
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("the file has no UTF-8 name")?;
-    let output = match &options.output {
-        Some(path) => path.clone(),
-        None => file.with_file_name(plico_core::default_bundle_name(name)),
+    let names = options
+        .inputs
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| format!("{} has no UTF-8 name", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let output = match (&options.output, options.inputs.as_slice(), names.as_slice()) {
+        (Some(path), ..) => path.clone(),
+        (None, [file], [name]) => file.with_file_name(plico_core::default_bundle_name(name)),
+        _ => return Err("name the bundle with -o when stamping several files".into()),
     };
     plico_core::ensure_absent(&output)?;
 
-    let data = Zeroizing::new(read(file)?);
+    let contents = options
+        .inputs
+        .iter()
+        .map(|path| read(path).map(Zeroizing::new))
+        .collect::<Result<Vec<_>, _>>()?;
+    let files: Vec<_> = names
+        .iter()
+        .zip(&contents)
+        .map(|(name, data)| InputFile { name, data })
+        .collect();
     let config = stamp_config(options)?;
     let password = read_password(true)?;
-    let stamped = plico_core::stamp(name, &data, &password, &config)?;
+    let stamped = plico_core::stamp(&files, &password, &config)?;
     save(&output, &stamped)
+}
+
+/// The bundle a command works on.
+fn bundle_path(options: &Options) -> Result<&Path, &'static str> {
+    options
+        .inputs
+        .first()
+        .map(PathBuf::as_path)
+        .ok_or("a bundle is required")
 }
 
 fn stamp_config(options: &Options) -> Result<StampConfig, Box<dyn Error>> {
@@ -288,7 +314,7 @@ fn ask_output() -> Result<PathBuf, Box<dyn Error>> {
 }
 
 fn check(options: &Options) -> CliResult {
-    let path = options.input.as_deref().ok_or("a bundle is required")?;
+    let path = bundle_path(options)?;
     let trust = trust(options.ca.as_deref())?;
     let file = fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let postmark = plico_core::check(file, &trust)?;
@@ -300,21 +326,19 @@ fn check(options: &Options) -> CliResult {
 }
 
 fn verify(options: &Options) -> CliResult {
-    let bundle = options.input.as_deref().ok_or("a bundle is required")?;
-    if let Some(path) = &options.extract {
-        plico_core::ensure_absent(path)?;
-    }
+    let bundle = bundle_path(options)?;
     let trust = trust(options.ca.as_deref())?;
     let bytes = read(bundle)?;
     let password = read_password(false)?;
     let checked = plico_core::verify(&bytes, &password, &trust)?;
     print!("{checked}");
 
-    if let Some(path) = &options.extract {
-        plico_core::save_new(path, &checked.data)?;
-        println!("extracted {}", path.display());
+    if let Some(folder) = &options.extract {
+        for path in plico_core::extract(&checked.files, folder)? {
+            println!("extracted {}", path.display());
+        }
     }
-    // The file is still handed over above, but the exit status says whether the
+    // The files are still handed over above, but the exit status says whether the
     // authority could be trusted.
     match checked.problem() {
         Some(problem) => Err(problem.into()),
@@ -323,7 +347,7 @@ fn verify(options: &Options) -> CliResult {
 }
 
 fn upgrade(options: &Options) -> CliResult {
-    let path = options.input.as_deref().ok_or("a bundle is required")?;
+    let path = bundle_path(options)?;
     let trust = trust(options.ca.as_deref())?;
     let outcome = plico_core::upgrade(&read(path)?, &trust)?;
     if let Upgrade::Updated { bundle, .. } = &outcome {

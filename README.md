@@ -79,8 +79,18 @@ cargo build --release
 plico stamp note.txt --tsa <url of an RFC 3161 authority>   # writes note.txt.plico
 plico check note.txt.plico                                  # postmark only: no password, any file size
 plico verify note.txt.plico                                 # decrypts, checks the token covers the file
-plico verify note.txt.plico --extract note.recovered.txt
+plico verify note.txt.plico --extract recovered/            # writes recovered/note.txt
 ```
+
+Several files can share one timestamp, which then covers them all together:
+
+```bash
+plico stamp contract.pdf photo.jpg --tsa <url> -o case.plico
+```
+
+Changing, adding or removing any of them breaks the proof. Folders are not
+supported, and to prove the date of one file you have to hand over the whole
+package.
 
 To write a note and stamp it in one go, use `write`. It opens your editor
 (`$VISUAL`, `$EDITOR`, else Notepad or `vi`) on a temporary file, and when you
@@ -128,7 +138,7 @@ unzip note.txt.plico -d bundle
 age -d bundle/container.asics.age > note.asics   # passphrase mode
 unzip note.asics -d note                         # package.zip and the token
 openssl ts -verify -data note/package.zip -in note/META-INF/timestamp.tst -token_in -CAfile <ca.pem>
-unzip note/package.zip -d package                # data/note.txt and timestamp-salt.txt
+unzip note/package.zip -d package                # data/<your files> and timestamp-salt.txt
 ```
 
 To prove your date to someone, give them `package.zip` and the token. The token
@@ -146,7 +156,7 @@ If the authority's certificate chain needs intermediates, add
 | Revocation | OCSP responses (RFC 6960) for the certificates below the root |
 | Encryption | age, passphrase recipient (scrypt, ChaCha20-Poly1305) |
 | Container | ASiC-S zip: `mimetype`, `package.zip`, `META-INF/timestamp.tst` |
-| Package | zip: `data/<your file>`, `timestamp-salt.txt` (32 random bytes, in hex) |
+| Package | zip: `data/<each file>`, `timestamp-salt.txt` (32 random bytes, in hex) |
 | Timestamp | RFC 3161 token, stored byte for byte as received |
 
 ## Signature checking
@@ -223,7 +233,7 @@ specific message, not a generic failure.
   `plico upgrade`. Certificates without an OCSP address, or whose responder does
   not know them, leave no revocation evidence.
   Nothing is re-timestamped, so the stored answers' own signatures will age.
-- One file per container, held in memory (1 GiB limit when opening).
+- Up to 256 files per bundle, no folders, held in memory (1 GiB in total).
 - Batching, renewal and a second time source from the design brief are not
   implemented.
 - Wiping secrets from memory is best effort: the password and plaintext are

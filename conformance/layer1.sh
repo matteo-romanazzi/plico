@@ -119,8 +119,20 @@ expect_fail "the token does not cover the bare file (it is salted)" 'Verificatio
   openssl ts -verify -token_in -in clear.tst -data note.txt -CAfile ca.crt
 
 echo "== plico verify, the good case"
-expect_ok "plico verify accepts the bundle" plico_verify note.plico --ca ca.crt --extract extracted.txt
-cmp -s extracted.txt note.txt && ok "plico verify --extract returns the original bytes" || fail "extracted file differs"
+expect_ok "plico verify accepts the bundle" plico_verify note.plico --ca ca.crt --extract extracted
+cmp -s extracted/note.txt note.txt && ok "plico verify --extract returns the original bytes" || fail "extracted file differs"
+
+echo "== several files under one token"
+expect_ok "plico stamp takes two files" plico_stamp note.txt other.txt --tsa "$TSA" --ca ca.crt -o both.plico
+"$PY" "$ZT" extract both.plico container.asics.age both.age
+"$AGETOOL" dec both.age both.asics
+"$PY" "$ZT" extract both.asics package.zip both.zip
+"$PY" "$ZT" extract both.asics META-INF/timestamp.tst both.tst
+expect_ok "openssl ts -verify accepts the one token for both" \
+  openssl ts -verify -token_in -in both.tst -data both.zip -CAfile ca.crt
+expect_ok "plico verify extracts both" plico_verify both.plico --ca ca.crt --extract both
+cmp -s both/note.txt note.txt && cmp -s both/other.txt other.txt \
+  && ok "both files come back byte-identical" || fail "extracted files differ"
 
 echo "== plico check, the postmark without the password"
 expect_ok "plico check accepts the bundle with no password" "$PLICO" check note.plico --ca ca.crt

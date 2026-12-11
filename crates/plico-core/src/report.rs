@@ -119,14 +119,15 @@ impl fmt::Display for Stamped {
 
 impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The name comes from the file, so print it escaped.
-        writeln!(f, "file name  {:?}", self.name)?;
-        writeln!(f, "size       {} bytes", self.data.len())?;
+        for file in &self.files {
+            // The name comes from the bundle, so print it escaped.
+            writeln!(f, "file       {:?}, {} bytes", file.name, file.data.len())?;
+        }
         hash(f, &self.sha256)?;
         writeln!(f, "time       {} (authority's claim)", self.time)?;
         writeln!(
             f,
-            "the token covers the file and its timestamp salt, and matches the plaintext copy"
+            "the token covers every file and the timestamp salt, and matches the plaintext copy"
         )?;
         judgement(f, &self.signature, &self.certificates)
     }

@@ -3,9 +3,8 @@
 use std::io::{Read, Seek};
 use std::path::Path;
 
-use zeroize::Zeroizing;
-
 use crate::ocsp::Revocation;
+use crate::package::{File, InputFile};
 use crate::trust::Trust;
 use crate::verify::Link;
 use crate::{Error, bundle, net, package, timestamp, verify as signature};
@@ -55,13 +54,12 @@ pub enum StampRevocation {
 
 /// An opened and checked bundle. `Display` gives the standard summary.
 ///
-/// The file is handed over even when the authority cannot be trusted: check
+/// The files are handed over even when the authority cannot be trusted: check
 /// [`Checked::problem`].
 pub struct Checked {
-    /// The file's name, as stored. Do not trust it as a path.
-    pub name: String,
-    pub data: Zeroizing<Vec<u8>>,
-    /// The hash the token covers: that of the file packed with its salt.
+    /// The stamped files, in the order they were given.
+    pub files: Vec<File>,
+    /// The hash the token covers: that of the files packed with their salt.
     pub sha256: [u8; 32],
     /// The time the authority claims.
     pub time: String,
@@ -151,18 +149,13 @@ pub fn default_bundle_name(file_name: &str) -> String {
     format!("{file_name}.plico")
 }
 
-/// Timestamps `data` and seals it as a bundle. The authority is sent the hash
-/// of the file packed with a random salt, not of the file itself. Nothing is
-/// returned for a token that does not check out, or if any certificate in its
-/// chain is revoked.
-pub fn stamp(
-    name: &str,
-    data: &[u8],
-    password: &str,
-    config: &StampConfig,
-) -> Result<Stamped, Error> {
+/// Timestamps the files together, with one token, and seals them as a bundle.
+/// The authority is sent the hash of the files packed with a random salt, not
+/// of the files themselves. Nothing is returned for a token that does not check
+/// out, or if any certificate in its chain is revoked.
+pub fn stamp(files: &[InputFile], password: &str, config: &StampConfig) -> Result<Stamped, Error> {
     let roots = config.trust.roots()?;
-    let packed = package::write(name, data)?;
+    let packed = package::write(files, crate::MAX_DATA)?;
     let token = net::request_token(&config.tsa_url, crate::sha256(&packed))?;
     let verified =
         signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
@@ -217,7 +210,12 @@ pub fn stamp_note(
     config: &StampConfig,
 ) -> Result<Stamped, Error> {
     check_note(text)?;
-    stamp(&note_name(bundle_name)?, text, password, config)
+    let name = note_name(bundle_name)?;
+    let note = InputFile {
+        name: &name,
+        data: text,
+    };
+    stamp(&[note], password, config)
 }
 
 /// `idea.plico` holds `idea.txt`; `idea.md.plico` holds `idea.md`.
@@ -282,13 +280,12 @@ pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, E
     if opened.name != package::NAME {
         return Err(Error::Container("expected a salted package"));
     }
-    let (name, data) = package::read(&opened.data, crate::MAX_DATA)?;
+    let files = package::read(&opened.data, crate::MAX_DATA)?;
     let time = opened.token.gen_time()?;
     let (signature, certificates) = judge(opened.token.der(), &opened.ocsp, &roots);
     Ok(Checked {
         sha256: *opened.token.hash(),
-        name,
-        data,
+        files,
         time,
         signature,
         certificates,
