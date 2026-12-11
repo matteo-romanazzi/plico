@@ -1,8 +1,8 @@
 # Plico
 
 > **Work in progress.** The command line may change without notice, the code
-> has not been audited, and revocation evidence is only partial (see below). Do
-> not rely on it for anything that matters yet.
+> has not been audited, and revocation evidence has gaps (see below). Do not
+> rely on it for anything that matters yet.
 
 *Plico* is Italian for a sealed packet of documents. Like a letter, yours is
 sealed, with the postmark on the outside: the contents need your password, while
@@ -17,6 +17,22 @@ plico stamp idea.txt --tsa <url>    # seal it, with a trusted date
 plico check idea.txt.plico          # quick: check the postmark, no password
 plico verify idea.txt.plico         # open it and check everything
 ```
+
+## Why Plico
+
+Trusted timestamping is not made for regular users. The standards give you the
+parts, but you still have to salt the file, talk to the authority, check its
+reply, collect revocation evidence for its certificates, and package and encrypt
+the result. Plico does that in one command, and checks it in another.
+
+It is also built to protect your privacy: everything happens on your machine, and
+the authority only ever sees a salted fingerprint. You could ask an AI agent to
+run the steps for you, but it may need to read your file to do it. An agent that
+runs Plico does not have to.
+
+Plico has **no file format of its own** for the proof or the encryption. A proof
+may be needed years from now, so it should not depend on Plico still being
+around. A `.plico` file is a plain zip of standard parts.
 
 ## How it works
 
