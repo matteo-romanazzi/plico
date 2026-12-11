@@ -1,12 +1,13 @@
-//! The operations a client calls: stamp, verify and upgrade.
+//! The operations a client calls: stamp, check, verify and upgrade.
 
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use zeroize::Zeroizing;
 
 use crate::ocsp::Revocation;
 use crate::trust::Trust;
-use crate::{Error, net, package, verify as signature};
+use crate::{Error, bundle, net, package, timestamp, verify as signature};
 
 /// How to stamp.
 pub struct StampConfig {
@@ -62,11 +63,42 @@ pub struct Checked {
 impl Checked {
     /// Why the bundle must not be trusted, or `None` if everything checks out.
     pub fn problem(&self) -> Option<String> {
-        match (&self.signature, &self.revocation) {
-            (Err(error), _) => Some(error.to_string()),
-            (Ok(_), Some(Err(_))) => Some("the stored revocation answer did not check out".into()),
-            _ => None,
-        }
+        problem(&self.signature, &self.revocation)
+    }
+}
+
+fn problem(
+    signature: &Result<String, Error>,
+    revocation: &Option<Result<Revocation, Error>>,
+) -> Option<String> {
+    match (signature, revocation) {
+        (Err(error), _) => Some(error.to_string()),
+        (Ok(_), Some(Err(_))) => Some("the stored revocation answer did not check out".into()),
+        _ => None,
+    }
+}
+
+/// What is visible on the outside of a bundle, checked without the password.
+/// `Display` gives the standard summary.
+///
+/// It does **not** show that the sealed file is the one that was stamped: only
+/// [`verify`] can, with the password.
+pub struct Postmark {
+    /// The hash the token covers.
+    pub sha256: [u8; 32],
+    /// The time the authority claims.
+    pub time: String,
+    /// The signer's subject if the signature and chain check out.
+    pub signature: Result<String, Error>,
+    /// The check of the stored OCSP answer. `None` if there is none, or if the
+    /// signature failed.
+    pub revocation: Option<Result<Revocation, Error>>,
+}
+
+impl Postmark {
+    /// Why the postmark must not be trusted, or `None` if it checks out.
+    pub fn problem(&self) -> Option<String> {
+        problem(&self.signature, &self.revocation)
     }
 }
 
@@ -165,6 +197,35 @@ fn note_name(bundle_name: &str) -> Result<String, Error> {
     })
 }
 
+/// Checks the token and the stored OCSP answer on the outside of a bundle.
+/// Needs no password, works offline and never reads the sealed part, so it is
+/// as quick for a large file as for a small one.
+pub fn check<R: Read + Seek>(bundle: R, trust: &Trust) -> Result<Postmark, Error> {
+    let roots = trust.roots()?;
+    let clear = bundle::read_clear(bundle)?;
+    let (time, sha256) = timestamp::claims(&clear.token)?;
+    let (signature, revocation) = judge(&clear.token, clear.ocsp.as_deref(), &roots);
+    Ok(Postmark {
+        sha256,
+        time,
+        signature,
+        revocation,
+    })
+}
+
+type Judgement = (Result<String, Error>, Option<Result<Revocation, Error>>);
+
+/// Checks a token's signature and, if that holds, the OCSP answer.
+fn judge(token: &[u8], ocsp: Option<&[u8]>, roots: &[Vec<u8>]) -> Judgement {
+    match signature::verify(token, roots) {
+        Ok(verified) => {
+            let revocation = ocsp.map(|answer| verified.check_revocation(answer));
+            (Ok(verified.signer), revocation)
+        }
+        Err(error) => (Err(error), None),
+    }
+}
+
 /// Opens a bundle and checks everything in it. Works offline.
 pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, Error> {
     let roots = trust.roots()?;
@@ -174,16 +235,7 @@ pub fn verify(bundle: &[u8], password: &str, trust: &Trust) -> Result<Checked, E
     }
     let (name, data) = package::read(&opened.data, crate::MAX_DATA)?;
     let time = opened.token.gen_time()?;
-    let (signature, revocation) = match signature::verify(opened.token.der(), &roots) {
-        Ok(verified) => {
-            let revocation = opened
-                .ocsp
-                .as_deref()
-                .map(|answer| verified.check_revocation(answer));
-            (Ok(verified.signer), revocation)
-        }
-        Err(error) => (Err(error), None),
-    };
+    let (signature, revocation) = judge(opened.token.der(), opened.ocsp.as_deref(), &roots);
     Ok(Checked {
         sha256: *opened.token.hash(),
         name,
@@ -230,6 +282,41 @@ mod tests {
         assert_eq!(note_name("idea.plico").unwrap(), "idea.txt");
         assert_eq!(note_name("idea.md.plico").unwrap(), "idea.md");
         assert!(note_name("").is_err());
+    }
+
+    /// Counts the bytes read through it.
+    struct Counting<'a>(std::io::Cursor<&'a [u8]>, &'a mut usize);
+
+    impl Read for Counting<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.0.read(buffer)?;
+            *self.1 += read;
+            Ok(read)
+        }
+    }
+
+    impl Seek for Counting<'_> {
+        fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    #[test]
+    fn checks_a_postmark_without_reading_the_sealed_part() {
+        use crate::timestamp::tests::{NOTE_REPLY, recorded_request};
+        let token = recorded_request().accept(NOTE_REPLY).unwrap();
+        let sealed = vec![0u8; 8 << 20];
+        let bytes = bundle::write(token.der(), None, &sealed).unwrap();
+        let trust = Trust::Roots(include_bytes!("fixtures/ca.der").to_vec());
+
+        let mut count = 0;
+        let reader = Counting(std::io::Cursor::new(&bytes[..]), &mut count);
+        let postmark = check(reader, &trust).unwrap();
+
+        assert_eq!(postmark.problem(), None);
+        assert_eq!(&postmark.sha256, token.hash());
+        assert_eq!(postmark.time, token.gen_time().unwrap());
+        assert!(count < 1 << 20, "read {count} bytes");
     }
 
     #[test]

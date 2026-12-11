@@ -14,7 +14,8 @@ work with standard tools.
 
 ```bash
 plico stamp idea.txt --tsa <url>    # seal it, with a trusted date
-plico verify idea.txt.plico         # later: check the proof
+plico check idea.txt.plico          # quick: check the postmark, no password
+plico verify idea.txt.plico         # open it and check everything
 ```
 
 ## How it works
@@ -48,14 +49,15 @@ The [exact commands](#checking-the-result-without-plico) are below.
 - **Every platform:** all features live in one Rust library (`plico-core`), so a
   command line, a GUI or a mobile app can behave the same. Today there is the
   command line (`plico-cli`).
-- **Quick checks** that don't depend on file size. Not there yet: `verify` still
-  decrypts the whole file.
+- **Quick checks** that don't depend on file size. `check` does this for the
+  postmark; showing that the sealed file matches it still takes `verify`.
 
 ## Usage
 
 ```bash
 cargo build --release
 plico stamp note.txt --tsa <url of an RFC 3161 authority>   # writes note.txt.plico
+plico check note.txt.plico                                  # postmark only: no password, any file size
 plico verify note.txt.plico                                 # decrypts, checks the token covers the file
 plico verify note.txt.plico --extract note.recovered.txt
 ```
@@ -81,7 +83,7 @@ overwritten.
 |---|---|
 | `stamp`, `write` | the timestamp authority given with `--tsa`, then the OCSP responder named in its certificate (skipped with `--no-ocsp`) |
 | `upgrade` | the OCSP responder |
-| `verify` | nothing |
+| `check`, `verify` | nothing |
 
 > **Privacy:** the authority receives the SHA-256 of your file packed with a
 > random timestamp salt, so it cannot recognise the file or confirm a guess. The

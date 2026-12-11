@@ -122,6 +122,10 @@ echo "== plico verify, the good case"
 expect_ok "plico verify accepts the bundle" plico_verify note.plico --ca ca.crt --extract extracted.txt
 cmp -s extracted.txt note.txt && ok "plico verify --extract returns the original bytes" || fail "extracted file differs"
 
+echo "== plico check, the postmark without the password"
+expect_ok "plico check accepts the bundle with no password" "$PLICO" check note.plico --ca ca.crt
+expect_fail "plico check distrusts the other CA" 'chain is not trusted' "$PLICO" check note.plico --ca other.crt
+
 echo "== things that must be rejected"
 # A bundle whose sealed container is rebuilt by hand and encrypted with the Go library.
 rebuild() { # rebuild <name> <datafile> <tokenfile> <clear-token-file>

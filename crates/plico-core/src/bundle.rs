@@ -6,7 +6,7 @@
 //! used to confirm a guess about the file. The OCSP response says nothing about
 //! the file.
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, Write};
 
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -43,18 +43,40 @@ pub fn write(token: &[u8], ocsp: Option<&[u8]>, sealed: &[u8]) -> Result<Vec<u8>
     Ok(zip.finish().map_err(failed)?.into_inner())
 }
 
-pub fn read(bytes: &[u8], max_sealed: u64) -> Result<Parts, Error> {
-    let mut zip = ZipArchive::new(Cursor::new(bytes))
+/// The parts outside the encryption.
+pub struct Clear {
+    pub token: Vec<u8>,
+    pub ocsp: Option<Vec<u8>>,
+}
+
+/// Reads only the clear parts. The sealed entry is never read, so this costs
+/// the same however large the file inside is.
+pub fn read_clear<R: Read + Seek>(bundle: R) -> Result<Clear, Error> {
+    clear(&mut open(bundle)?)
+}
+
+fn open<R: Read + Seek>(bundle: R) -> Result<ZipArchive<R>, Error> {
+    let zip = ZipArchive::new(bundle)
         .map_err(|_| Error::Container("not a Plico bundle (zip expected)"))?;
     if !(2..=3).contains(&zip.len()) {
         return Err(Error::Container("expected two or three entries"));
     }
-    let token = entry(&mut zip, 0, TOKEN_PATH, MAX_TOKEN)?;
+    Ok(zip)
+}
+
+fn clear<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Clear, Error> {
+    let token = entry(zip, 0, TOKEN_PATH, MAX_TOKEN)?;
     let ocsp = if zip.len() == 3 {
-        Some(entry(&mut zip, 1, OCSP_PATH, MAX_OCSP)?)
+        Some(entry(zip, 1, OCSP_PATH, MAX_OCSP)?)
     } else {
         None
     };
+    Ok(Clear { token, ocsp })
+}
+
+pub fn read(bytes: &[u8], max_sealed: u64) -> Result<Parts, Error> {
+    let mut zip = open(Cursor::new(bytes))?;
+    let Clear { token, ocsp } = clear(&mut zip)?;
     let last = zip.len() - 1;
     let sealed = entry(&mut zip, last, SEALED_PATH, max_sealed)?;
     Ok(Parts {
@@ -64,8 +86,8 @@ pub fn read(bytes: &[u8], max_sealed: u64) -> Result<Parts, Error> {
     })
 }
 
-fn entry(
-    zip: &mut ZipArchive<Cursor<&[u8]>>,
+fn entry<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
     index: usize,
     expected: &str,
     limit: u64,

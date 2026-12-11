@@ -6,7 +6,8 @@
 //! line, GUI, mobile app) only collects input and shows results:
 //!
 //! - [`stamp`] or [`stamp_note`] makes a bundle (goes online);
-//! - [`verify`] opens and checks one (offline);
+//! - [`check`] checks the postmark outside one, without the password (offline);
+//! - [`verify`] opens one and checks everything (offline);
 //! - [`upgrade`] fetches newer revocation evidence (goes online).
 //!
 //! They take and return bytes. Clients with file paths save with [`save_new`]
@@ -31,8 +32,8 @@ mod verify;
 pub use error::Error;
 pub use ocsp::Revocation;
 pub use ops::{
-    Checked, StampConfig, StampRevocation, Stamped, Upgrade, check_note, default_bundle_name,
-    stamp, stamp_note, upgrade, verify,
+    Checked, Postmark, StampConfig, StampRevocation, Stamped, Upgrade, check, check_note,
+    default_bundle_name, stamp, stamp_note, upgrade, verify,
 };
 pub use storage::{ensure_absent, replace, save_new};
 pub use trust::Trust;

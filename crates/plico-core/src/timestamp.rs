@@ -130,6 +130,19 @@ impl TimestampRequest {
     }
 }
 
+/// The time and SHA-256 a token states, without comparing it with any data.
+pub(crate) fn claims(token: &[u8]) -> Result<(String, [u8; 32]), Error> {
+    let info = token_info(token).map_err(|_| Error::Timestamp("malformed token"))?;
+    if info.hash_algorithm != SHA_256 {
+        return Err(Error::Timestamp("token does not use SHA-256"));
+    }
+    let hash = info
+        .hash
+        .try_into()
+        .map_err(|_| Error::Timestamp("malformed token"))?;
+    Ok((format_time(info.gen_time), hash))
+}
+
 fn imprint_matches(info: &Tst, hash: &[u8; 32]) -> bool {
     info.hash_algorithm == SHA_256 && info.hash == hash
 }

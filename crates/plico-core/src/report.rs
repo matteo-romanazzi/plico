@@ -2,8 +2,9 @@
 
 use std::fmt;
 
+use crate::Error;
 use crate::ocsp::Revocation;
-use crate::ops::{Checked, StampRevocation, Stamped, Upgrade};
+use crate::ops::{Checked, Postmark, StampRevocation, Stamped, Upgrade};
 
 fn signature(f: &mut fmt::Formatter<'_>, signer: &str) -> fmt::Result {
     // The subject comes from a certificate, so print it escaped.
@@ -35,6 +36,36 @@ fn revocation(f: &mut fmt::Formatter<'_>, revocation: &Revocation, fresh: bool) 
             f,
             "            so it does not yet prove anything about the stamp: upgrade the bundle later"
         )
+    }
+}
+
+fn hash(f: &mut fmt::Formatter<'_>, sha256: &[u8; 32]) -> fmt::Result {
+    write!(f, "sha256     ")?;
+    for byte in sha256 {
+        write!(f, "{byte:02x}")?;
+    }
+    writeln!(f)
+}
+
+/// The signature and revocation lines of a checked bundle.
+fn judgement(
+    f: &mut fmt::Formatter<'_>,
+    signed: &Result<String, Error>,
+    stored: &Option<Result<Revocation, Error>>,
+) -> fmt::Result {
+    match signed {
+        Err(error) => writeln!(f, "signature  NOT verified: {error}"),
+        Ok(signer) => {
+            signature(f, signer)?;
+            match stored {
+                None => writeln!(
+                    f,
+                    "revocation  none stored; upgrading can add it while the responder still answers"
+                ),
+                Some(Ok(answer)) => revocation(f, answer, false),
+                Some(Err(error)) => writeln!(f, "revocation  NOT verified: {error}"),
+            }
+        }
     }
 }
 
@@ -76,30 +107,25 @@ impl fmt::Display for Checked {
         // The name comes from the file, so print it escaped.
         writeln!(f, "file name  {:?}", self.name)?;
         writeln!(f, "size       {} bytes", self.data.len())?;
-        write!(f, "sha256     ")?;
-        for byte in self.sha256 {
-            write!(f, "{byte:02x}")?;
-        }
-        writeln!(f)?;
+        hash(f, &self.sha256)?;
         writeln!(f, "time       {} (authority's claim)", self.time)?;
         writeln!(
             f,
             "the token covers the file and its timestamp salt, and matches the plaintext copy"
         )?;
-        match &self.signature {
-            Err(error) => writeln!(f, "signature  NOT verified: {error}"),
-            Ok(signer) => {
-                signature(f, signer)?;
-                match &self.revocation {
-                    None => writeln!(
-                        f,
-                        "revocation  none stored; upgrading can add it while the responder still answers"
-                    ),
-                    Some(Ok(stored)) => revocation(f, stored, false),
-                    Some(Err(error)) => writeln!(f, "revocation  NOT verified: {error}"),
-                }
-            }
-        }
+        judgement(f, &self.signature, &self.revocation)
+    }
+}
+
+impl fmt::Display for Postmark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        hash(f, &self.sha256)?;
+        writeln!(f, "time       {} (authority's claim)", self.time)?;
+        judgement(f, &self.signature, &self.revocation)?;
+        writeln!(
+            f,
+            "NOT checked: that the sealed file is the one stamped (that needs the password)"
+        )
     }
 }
 

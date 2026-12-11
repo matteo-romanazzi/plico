@@ -13,6 +13,7 @@ const USAGE: &str = "\
 Usage:
   plico stamp <file> --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
   plico write --tsa <url> [-o <output>] [--ca <roots.pem>] [--no-ocsp]
+  plico check <bundle> [--ca <roots.pem>]
   plico verify <bundle> [--extract <output>] [--ca <roots.pem>]
   plico upgrade <bundle> [--ca <roots.pem>]
 
@@ -27,6 +28,11 @@ write opens your editor ($VISUAL, $EDITOR, else notepad or vi) on an empty
 temporary text file. When you close it, the text is stamped and saved as a
 bundle like stamp makes, at the path you give with -o or are asked for. The
 temporary file is deleted afterwards, but it was plaintext on disk meanwhile.
+
+check is the quick look at the postmark: it checks the authority's signature on
+the plaintext token, and the stored revocation answer, without the password and
+without reading the encrypted part. It does not show that the file inside is the
+one that was stamped; verify does.
 
 verify decrypts, checks that the token covers the file and equals the plaintext
 copy, and checks the authority's signature and certificate chain. With
@@ -65,6 +71,7 @@ struct Options {
 enum Command {
     Stamp(Options),
     Write(Options),
+    Check(Options),
     Verify(Options),
     Upgrade(Options),
     Help,
@@ -124,6 +131,7 @@ fn parse(args: &[&str]) -> Result<Command, String> {
     match name {
         "stamp" => wants(true, true, false).map(|()| Command::Stamp(options)),
         "write" => wants(true, false, false).map(|()| Command::Write(options)),
+        "check" => wants(false, true, false).map(|()| Command::Check(options)),
         "verify" => wants(false, true, true).map(|()| Command::Verify(options)),
         "upgrade" => wants(false, true, false).map(|()| Command::Upgrade(options)),
         other => Err(format!("unknown command {other}")),
@@ -158,6 +166,7 @@ fn main() -> ExitCode {
     let result = match parse(&args) {
         Ok(Command::Stamp(options)) => stamp(&options),
         Ok(Command::Write(options)) => write(&options),
+        Ok(Command::Check(options)) => check(&options),
         Ok(Command::Verify(options)) => verify(&options),
         Ok(Command::Upgrade(options)) => upgrade(&options),
         Ok(Command::Help) => {
@@ -276,6 +285,18 @@ fn ask_output() -> Result<PathBuf, Box<dyn Error>> {
         return Err("no output path given".into());
     }
     Ok(PathBuf::from(path))
+}
+
+fn check(options: &Options) -> CliResult {
+    let path = options.input.as_deref().ok_or("a bundle is required")?;
+    let trust = trust(options.ca.as_deref())?;
+    let file = fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let postmark = plico_core::check(file, &trust)?;
+    print!("{postmark}");
+    match postmark.problem() {
+        Some(problem) => Err(problem.into()),
+        None => Ok(()),
+    }
 }
 
 fn verify(options: &Options) -> CliResult {
