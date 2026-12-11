@@ -10,8 +10,23 @@ as a standard ASiC-S container (ETSI EN 319 162) and encrypted with a password
 in the standard age format. No part of the output is a Plico-specific format,
 so it can be checked with off-the-shelf tools.
 
-This repository holds the Rust library (`plico-core`, which does no network or
-file I/O) and the `plico` command-line tool (`plico-cli`).
+This repository holds the Rust library (`plico-core`) and the `plico`
+command-line tool (`plico-cli`). Every feature is in the library, including the
+network calls and saving files, so any client (command line, GUI, mobile app) is
+a thin adapter that collects input and shows results.
+
+## Goals
+
+- **Archiving.** The long-term aim is to keep files with proof of when they
+  existed.
+- **Standard formats only.** What Plico writes can be opened and checked without
+  Plico.
+- **Your file stays with you.** Only its hash goes to the timestamp authority.
+- **Runs anywhere.** All features live in one library, so a command line, a GUI
+  or a mobile app behave the same. Today only the command line exists.
+- **Quick to check.** Details about a record are kept apart from its content, so
+  that checking it need not depend on the file's size. This is not fully there
+  yet: `verify` still decrypts the whole file.
 
 ## Usage
 
@@ -37,9 +52,18 @@ You are prompted for the password. When standard input is not a terminal, the
 first line of standard input is used instead. Existing files are never
 overwritten.
 
-> **Privacy:** the authority receives the plain SHA-256 of your file, the
-> requester's IP address and the time. An authority that has the file, or can
-> guess it, can recognise it.
+## Network access
+
+| Command | Contacts |
+|---|---|
+| `stamp`, `write` | the timestamp authority given with `--tsa`, then the OCSP responder named in its certificate (skipped with `--no-ocsp`) |
+| `upgrade` | the OCSP responder |
+| `verify` | nothing |
+
+> **Privacy:** the authority receives the plain SHA-256 of your file. An
+> authority that has the file, or can guess it, can recognise it. The OCSP
+> responder is asked about the authority's certificate, not your file. Both see
+> your IP address and the time of the request.
 
 ## Checking the result without Plico
 
