@@ -102,8 +102,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cat > notes.md <<'NOTES'
-          **Work in progress.** The code has not been audited. Do not use it to
-          protect anything that matters.
+          **Not audited.** The code has not been independently reviewed, and
+          Plico is not a qualified timestamp service. Read the known limitations
+          in the README before relying on it.
 
           Downloads are command-line tools. Check the `.sha256` file next to each
           archive, extract it, and run `plico --help` in a terminal.

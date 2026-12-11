@@ -26,10 +26,11 @@ cargo fmt --all -- --check
 
 ## Current state
 
-`plico stamp` and `plico verify` work end to end. Timestamping is
-work-in-progress: the token's status, hash and nonce are checked, but its
-signature and certificate chain are verified (`verify.rs`, on `rustls-webpki`)
-at the token's own time. OCSP answers for every certificate below the root are
-stored and checked offline (`ocsp.rs`); they may predate the stamp until
-`plico upgrade`. CRLs are not read. Tried against eight public authorities (see
-the README table); SHA-1 and ECDSA-SHA-512 signers are refused.
+`stamp`, `write`, `check`, `verify` and `upgrade` work end to end, and files are
+streamed. Before accepting a token, Plico checks its status, hash and nonce, then
+its signature and certificate chain (`verify.rs`, on `rustls-webpki`) at the
+token's own time. OCSP answers for every certificate below the root are stored
+and checked offline (`ocsp.rs`); they may predate the stamp until `plico
+upgrade`. CRLs are not read, nor the ESS `signingCertificateV2` binding. Tried
+against eight public authorities (see `docs/details.md`); SHA-1 and ECDSA-SHA-512
+signers are refused. The format is meant to stay stable through 1.x.
