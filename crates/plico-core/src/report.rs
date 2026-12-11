@@ -121,7 +121,7 @@ impl fmt::Display for Checked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for file in &self.files {
             // The name comes from the bundle, so print it escaped.
-            writeln!(f, "file       {:?}, {} bytes", file.name, file.data.len())?;
+            writeln!(f, "file       {:?}, {} bytes", file.name, file.size)?;
         }
         hash(f, &self.sha256)?;
         writeln!(f, "time       {} (authority's claim)", self.time)?;

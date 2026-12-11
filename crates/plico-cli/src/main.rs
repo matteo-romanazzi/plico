@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs;
-use std::io::{self, IsTerminal};
+use std::io::{self, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -211,20 +211,26 @@ fn stamp(options: &Options) -> CliResult {
     };
     plico_core::ensure_absent(&output)?;
 
-    let contents = options
+    let mut readers = options
         .inputs
         .iter()
-        .map(|path| read(path).map(Zeroizing::new))
+        .map(|path| {
+            fs::File::open(path)
+                .map(BufReader::new)
+                .map_err(|e| format!("cannot read {}: {e}", path.display()))
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let files: Vec<_> = names
+    let mut files: Vec<_> = names
         .iter()
-        .zip(&contents)
+        .zip(readers.iter_mut())
         .map(|(name, data)| InputFile { name, data })
         .collect();
     let config = stamp_config(options)?;
     let password = read_password(true)?;
-    let stamped = plico_core::stamp(&files, &password, &config)?;
-    save(&output, &stamped)
+    let stamped = plico_core::write_new(&output, |out| {
+        plico_core::stamp(&mut files, &password, &config, out)
+    })?;
+    saved(&output, &stamped)
 }
 
 /// The bundle a command works on.
@@ -244,8 +250,7 @@ fn stamp_config(options: &Options) -> Result<StampConfig, Box<dyn Error>> {
     })
 }
 
-fn save(output: &Path, stamped: &plico_core::Stamped) -> CliResult {
-    plico_core::save_new(output, &stamped.bundle)?;
+fn saved(output: &Path, stamped: &plico_core::Stamped) -> CliResult {
     println!("wrote {}", output.display());
     print!("{stamped}");
     Ok(())
@@ -278,8 +283,10 @@ fn write(options: &Options) -> CliResult {
     plico_core::check_note(&data)?;
     let config = stamp_config(options)?;
     let password = read_password(true)?;
-    let stamped = plico_core::stamp_note(name, &data, &password, &config)?;
-    save(&output, &stamped)
+    let stamped = plico_core::write_new(&output, |out| {
+        plico_core::stamp_note(name, &data, &password, &config, out)
+    })?;
+    saved(&output, &stamped)
 }
 
 fn run_editor(path: &Path) -> CliResult {
@@ -316,8 +323,8 @@ fn ask_output() -> Result<PathBuf, Box<dyn Error>> {
 fn check(options: &Options) -> CliResult {
     let path = bundle_path(options)?;
     let trust = trust(options.ca.as_deref())?;
-    let file = fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let postmark = plico_core::check(file, &trust)?;
+    let file = open(path)?;
+    let postmark = plico_core::check(io::BufReader::new(file), &trust)?;
     print!("{postmark}");
     match postmark.problem() {
         Some(problem) => Err(problem.into()),
@@ -326,19 +333,26 @@ fn check(options: &Options) -> CliResult {
 }
 
 fn verify(options: &Options) -> CliResult {
-    let bundle = bundle_path(options)?;
+    let path = bundle_path(options)?;
     let trust = trust(options.ca.as_deref())?;
-    let bytes = read(bundle)?;
+    let bundle = io::BufReader::new(open(path)?);
     let password = read_password(false)?;
-    let checked = plico_core::verify(&bytes, &password, &trust)?;
-    print!("{checked}");
-
-    if let Some(folder) = &options.extract {
-        for path in plico_core::extract(&checked.files, folder)? {
-            println!("extracted {}", path.display());
+    let checked = match &options.extract {
+        Some(folder) => {
+            let (checked, paths) = plico_core::extract(bundle, &password, &trust, folder)?;
+            print!("{checked}");
+            for path in paths {
+                println!("extracted {}", path.display());
+            }
+            checked
         }
-    }
-    // The files are still handed over above, but the exit status says whether the
+        None => {
+            let checked = plico_core::verify(bundle, &password, &trust)?;
+            print!("{checked}");
+            checked
+        }
+    };
+    // The files are still written above, but the exit status says whether the
     // authority could be trusted.
     match checked.problem() {
         Some(problem) => Err(problem.into()),
@@ -346,12 +360,21 @@ fn verify(options: &Options) -> CliResult {
     }
 }
 
+fn open(path: &Path) -> Result<fs::File, String> {
+    fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
 fn upgrade(options: &Options) -> CliResult {
     let path = bundle_path(options)?;
     let trust = trust(options.ca.as_deref())?;
-    let outcome = plico_core::upgrade(&read(path)?, &trust)?;
-    if let Upgrade::Updated { bundle, .. } = &outcome {
-        plico_core::replace(path, bundle)?;
+    let outcome = plico_core::upgrade(io::BufReader::new(open(path)?), &trust)?;
+    if let Upgrade::Updated { answers, .. } = &outcome {
+        // The old bundle is opened inside, so that it is closed before it is
+        // replaced.
+        plico_core::replace_with(path, |out| {
+            let old = open(path).map_err(plico_core::Error::Io)?;
+            plico_core::write_upgraded(io::BufReader::new(old), answers, out)
+        })?;
         println!("updated {}", path.display());
     }
     print!("{outcome}");

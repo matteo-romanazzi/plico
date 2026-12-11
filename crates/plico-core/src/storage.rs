@@ -1,12 +1,13 @@
 //! Saving to disk, for clients that have file paths. Writes go through a
 //! temporary file beside the target, so a failure leaves no half-written file.
 
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 
 use tempfile::NamedTempFile;
 
-use crate::{Error, File};
+use crate::Error;
+use crate::package::{FileInfo, Sink};
 
 /// Fails if something is already at `path`. For checking early, before asking
 /// the user for anything; [`save_new`] refuses to overwrite either way.
@@ -19,28 +20,63 @@ pub fn ensure_absent(path: &Path) -> Result<(), Error> {
 
 /// Writes a new file. Never overwrites.
 pub fn save_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    write(path, bytes, false)
+    write_with(path, false, |out| {
+        out.write_all(bytes)
+            .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))
+    })
 }
 
 /// Writes a file, replacing what is there.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    write(path, bytes, true)
+    write_with(path, true, |out| {
+        out.write_all(bytes)
+            .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))
+    })
 }
 
-/// Writes the files into `folder`, creating it if needed, and returns their
-/// paths. Never overwrites: nothing is written if any of them already exists.
-pub fn extract(files: &[File], folder: &Path) -> Result<Vec<PathBuf>, Error> {
-    let paths = files
-        .iter()
-        .map(|file| inside(folder, &file.name))
-        .collect::<Result<Vec<_>, _>>()?;
-    paths.iter().try_for_each(|path| ensure_absent(path))?;
-    std::fs::create_dir_all(folder)
-        .map_err(|e| Error::Io(format!("cannot create {}: {e}", folder.display())))?;
-    for (file, path) in files.iter().zip(&paths) {
-        save_new(path, &file.data)?;
-    }
-    Ok(paths)
+/// Gives `write` a writer for a new file at `path` and keeps the file only if
+/// it succeeds. Never overwrites. For output too large to hold in memory, such
+/// as a bundle.
+pub fn write_new<T>(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> Result<T, Error>,
+) -> Result<T, Error> {
+    write_with(path, false, write)
+}
+
+/// Like [`write_new`], but replaces what is at `path`. `write` may read the old
+/// file, but must close it before returning: Windows cannot replace an open
+/// file.
+pub fn replace_with<T>(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> Result<T, Error>,
+) -> Result<T, Error> {
+    write_with(path, true, write)
+}
+
+fn write_with<T>(
+    target: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut dyn Write) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let failed = |e: std::io::Error| Error::Io(format!("cannot write {}: {e}", target.display()));
+    let directory = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let temporary = NamedTempFile::new_in(directory).map_err(failed)?;
+    let mut out = BufWriter::with_capacity(1 << 20, temporary.as_file());
+    let result = write(&mut out)?;
+    out.flush().map_err(failed)?;
+    drop(out);
+    temporary.as_file().sync_all().map_err(failed)?;
+    let persisted = if overwrite {
+        temporary.persist(target)
+    } else {
+        temporary.persist_noclobber(target)
+    };
+    persisted.map_err(|e| failed(e.error))?;
+    Ok(result)
 }
 
 /// The path of a stored name inside `folder`. Names come from the bundle, so
@@ -58,44 +94,133 @@ fn inside(folder: &Path, name: &str) -> Result<PathBuf, Error> {
     Ok(folder.join(name))
 }
 
-fn write(target: &Path, bytes: &[u8], overwrite: bool) -> Result<(), Error> {
-    let failed = |e: std::io::Error| Error::Io(format!("cannot write {}: {e}", target.display()));
-    let directory = match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let mut temporary = NamedTempFile::new_in(directory).map_err(failed)?;
-    temporary.write_all(bytes).map_err(failed)?;
-    temporary.as_file().sync_all().map_err(failed)?;
-    let persisted = if overwrite {
-        temporary.persist(target)
-    } else {
-        temporary.persist_noclobber(target)
-    };
-    persisted.map_err(|e| failed(e.error))?;
-    Ok(())
+/// Writes the files of a bundle into a folder, as they are read.
+///
+/// The bytes are not trusted until the whole bundle has been checked, so they
+/// go to temporary files, and [`Extractor::commit`] gives them their names. If
+/// it is not called, nothing is left behind. Never overwrites: if any name is
+/// taken, nothing is written.
+pub(crate) struct Extractor {
+    folder: PathBuf,
+    created_folder: bool,
+    pending: Vec<(PathBuf, NamedTempFile)>,
+}
+
+impl Extractor {
+    pub fn new(folder: &Path) -> Self {
+        Self {
+            folder: folder.to_owned(),
+            created_folder: false,
+            pending: Vec::new(),
+        }
+    }
+
+    /// Names the files and returns their paths.
+    pub fn commit(mut self) -> Result<Vec<PathBuf>, Error> {
+        let mut paths = Vec::new();
+        for (path, temporary) in std::mem::take(&mut self.pending) {
+            temporary
+                .as_file()
+                .sync_all()
+                .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))?;
+            temporary
+                .persist_noclobber(&path)
+                .map_err(|e| Error::Io(format!("cannot write {}: {}", path.display(), e.error)))?;
+            paths.push(path);
+        }
+        self.created_folder = false;
+        Ok(paths)
+    }
+}
+
+impl Sink for Extractor {
+    fn begin(&mut self, files: &[FileInfo]) -> Result<(), Error> {
+        let paths = files
+            .iter()
+            .map(|file| inside(&self.folder, &file.name))
+            .collect::<Result<Vec<_>, _>>()?;
+        paths.iter().try_for_each(|path| ensure_absent(path))?;
+        let failed = |e: std::io::Error| {
+            Error::Io(format!("cannot write in {}: {e}", self.folder.display()))
+        };
+        self.created_folder = !self.folder.exists();
+        std::fs::create_dir_all(&self.folder).map_err(failed)?;
+        for path in paths {
+            let temporary = NamedTempFile::new_in(&self.folder).map_err(failed)?;
+            self.pending.push((path, temporary));
+        }
+        Ok(())
+    }
+
+    fn data(&mut self, index: usize, bytes: &[u8]) -> Result<(), Error> {
+        let (path, temporary) = &mut self.pending[index];
+        temporary
+            .write_all(bytes)
+            .map_err(|e| Error::Io(format!("cannot write {}: {e}", path.display())))
+    }
+}
+
+impl Drop for Extractor {
+    fn drop(&mut self) {
+        // Delete the temporary files, then the folder if this made it and it is
+        // empty.
+        self.pending.clear();
+        if self.created_folder {
+            let _ = std::fs::remove_dir(&self.folder);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn file(name: &str, data: &[u8]) -> File {
-        File {
+    fn info(name: &str) -> FileInfo {
+        FileInfo {
             name: name.into(),
-            data: zeroize::Zeroizing::new(data.to_vec()),
+            size: 1,
         }
+    }
+
+    fn extract(folder: &Path, files: &[(&str, &[u8])]) -> Result<Vec<PathBuf>, Error> {
+        let mut extractor = Extractor::new(folder);
+        let infos: Vec<_> = files.iter().map(|(name, _)| info(name)).collect();
+        extractor.begin(&infos)?;
+        for (index, (_, data)) in files.iter().enumerate() {
+            extractor.data(index, data)?;
+        }
+        extractor.commit()
     }
 
     #[test]
     fn extracts_into_a_new_folder_all_or_nothing() {
         let directory = tempfile::tempdir().unwrap();
         let folder = directory.path().join("out");
-        extract(&[file("a", b"1"), file("b", b"2")], &folder).unwrap();
+        extract(&folder, &[("a", b"1"), ("b", b"2")]).unwrap();
         assert_eq!(std::fs::read(folder.join("b")).unwrap(), b"2");
         // "b" exists, so "c" is not written either.
-        assert!(extract(&[file("c", b"3"), file("b", b"4")], &folder).is_err());
+        assert!(extract(&folder, &[("c", b"3"), ("b", b"4")]).is_err());
         assert!(!folder.join("c").exists());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn nothing_is_left_if_the_files_are_never_committed() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join("out");
+        let mut extractor = Extractor::new(&folder);
+        extractor.begin(&[info("a")]).unwrap();
+        extractor.data(0, b"1").unwrap();
+        assert!(folder.exists());
+        drop(extractor);
+        assert!(!folder.exists(), "the folder it made is removed");
+
+        // A folder that was there already stays, empty.
+        std::fs::create_dir(&folder).unwrap();
+        let mut extractor = Extractor::new(&folder);
+        extractor.begin(&[info("a")]).unwrap();
+        drop(extractor);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
     }
 
     #[test]
@@ -103,14 +228,18 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         for name in ["..", ".", "", "a/b", "/etc", "a/"] {
             assert!(
-                extract(&[file(name, b"")], directory.path()).is_err(),
+                Extractor::new(directory.path())
+                    .begin(&[info(name)])
+                    .is_err(),
                 "{name}"
             );
         }
         if cfg!(windows) {
             for name in ["C:x", "a:stream", "..\\x"] {
                 assert!(
-                    extract(&[file(name, b"")], directory.path()).is_err(),
+                    Extractor::new(directory.path())
+                        .begin(&[info(name)])
+                        .is_err(),
                     "{name}"
                 );
             }
@@ -127,5 +256,17 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"first");
         replace(&path, b"second").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("a");
+        let result: Result<(), Error> = write_new(&path, |out| {
+            out.write_all(b"half").unwrap();
+            Err(Error::Encrypt)
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
     }
 }

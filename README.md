@@ -125,10 +125,14 @@ overwritten.
 `note.txt.plico` is a plain zip:
 
 ```text
-timestamp.tst         the RFC 3161 token, in the clear
-ocsp-0.der, ...       signed "certificate is good" answers, one per certificate, in the clear
 container.asics.age   package.zip and the token, as an ASiC-S zip encrypted with age
+ocsp-0.der, ...       signed "certificate is good" answers, one per certificate, in the clear
+timestamp.tst         the RFC 3161 token, in the clear
 ```
+
+The token comes last because it is only known once the files have been written,
+which lets Plico handle files of any size without loading them. A zip's index
+at the end lets `check` read the small entries without touching the large one.
 
 To check the proof with standard tools, open the sealed part, then verify the
 token against `package.zip`:
@@ -173,7 +177,7 @@ If the authority's certificate chain needs intermediates, add
 Roots come from your operating system's trust store (on Windows also the machine-wide and auto-updated stores), or only from the
 certificates in `--ca <file>` (PEM or DER) if you give it, which is how a
 private authority is trusted. `stamp` writes nothing if the reply does not check
-out. `verify` still extracts with `--extract`, but exits with an error.
+out. `verify` still writes the files with `--extract`, but exits with an error.
 
 ## Revocation evidence (OCSP)
 
@@ -233,11 +237,14 @@ specific message, not a generic failure.
   `plico upgrade`. Certificates without an OCSP address, or whose responder does
   not know them, leave no revocation evidence.
   Nothing is re-timestamped, so the stored answers' own signatures will age.
-- Up to 256 files per bundle, no folders, held in memory (1 GiB in total).
+- Up to 256 files per bundle, and no folders. Files are streamed, so their size
+  is not limited by memory: a 4.5 GiB file was stamped and checked with about
+  260 MiB of memory, nearly all of it age's password hashing.
 - Batching, renewal and a second time source from the design brief are not
   implemented.
-- Wiping secrets from memory is best effort: the password and plaintext are
-  zeroized after use, but copies made by dependencies are not tracked.
+- Wiping secrets from memory is best effort: the password is zeroized after
+  use, but copies made by dependencies are not tracked. File contents pass
+  through small buffers that are not wiped.
 
 ## Development
 
