@@ -26,7 +26,8 @@ use x509_ocsp::{
     ResponderId, TbsRequest,
 };
 
-use crate::{Error, Verified};
+use crate::Error;
+use crate::verify::Verified;
 
 const AUTHORITY_INFO_ACCESS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.1.1");
 const ID_AD_OCSP: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.6.1.5.5.7.48.1");
@@ -98,7 +99,7 @@ fn sequence_contents(der: &[u8]) -> Result<&[u8], Error> {
 impl Verified {
     /// The question to ask the issuer's responder, or `None` when the signer
     /// certificate names no responder.
-    pub fn ocsp_query(&self) -> Result<Option<OcspQuery>, Error> {
+    pub(crate) fn ocsp_query(&self) -> Result<Option<OcspQuery>, Error> {
         let Some(url) = self.ocsp_url.clone() else {
             return Ok(None);
         };
@@ -152,7 +153,7 @@ impl Verified {
     /// well formed, signed by the issuer, about this certificate, and "good".
     /// Needs no network and no clock, so it still works long after the
     /// certificates expire.
-    pub fn check_revocation(&self, response: &[u8]) -> Result<Revocation, Error> {
+    pub(crate) fn check_revocation(&self, response: &[u8]) -> Result<Revocation, Error> {
         let parsed = OcspResponse::from_der(response).map_err(|_| fail("malformed response"))?;
         if parsed.response_status != OcspResponseStatus::Successful {
             return Err(fail("the responder did not answer successfully"));
@@ -308,7 +309,7 @@ impl Verified {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::verify;
+    use crate::verify::verify;
 
     const TOKEN: &[u8] = include_bytes!("fixtures/digicert.tst");
     const ROOT: &[u8] = include_bytes!("fixtures/digicert-root.der");

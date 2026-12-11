@@ -19,6 +19,20 @@ pub enum Error {
     Encrypt,
     /// The password is wrong or the file is not a valid age file.
     Decrypt,
+    /// The file asks for more password-hashing work than is accepted.
+    ExcessiveWork,
+    /// A request to the authority or responder failed.
+    Network(String),
+    /// A file could not be written.
+    Io(String),
+    /// The trusted roots cannot be loaded.
+    Trust(&'static str),
+    /// The authority replied with a token that does not check out.
+    Refused(Box<Error>),
+    /// The signer certificate names no OCSP responder.
+    NoResponder,
+    /// A note with nothing in it.
+    EmptyNote,
 }
 
 impl fmt::Display for Error {
@@ -32,6 +46,14 @@ impl fmt::Display for Error {
             Error::Container(why) => write!(f, "container: {why}"),
             Error::Encrypt => f.write_str("encryption failed"),
             Error::Decrypt => f.write_str("wrong password, or not an age file"),
+            Error::ExcessiveWork => {
+                f.write_str("this file needs more password-hashing work than is allowed")
+            }
+            Error::Network(why) | Error::Io(why) => f.write_str(why),
+            Error::Trust(why) => write!(f, "trust: {why}"),
+            Error::Refused(why) => write!(f, "the authority's reply was refused: {why}"),
+            Error::NoResponder => f.write_str("the signer certificate names no OCSP responder"),
+            Error::EmptyNote => f.write_str("nothing was written, so nothing was stamped"),
         }
     }
 }

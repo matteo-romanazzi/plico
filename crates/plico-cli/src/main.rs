@@ -5,10 +5,8 @@ use std::fs;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
 
-use plico_core::{TimestampRequest, TimestampToken};
-use tempfile::NamedTempFile;
+use plico_core::{StampConfig, Trust, Upgrade};
 use zeroize::Zeroizing;
 
 const USAGE: &str = "\
@@ -51,15 +49,7 @@ not make an authority a qualified one.
 The password is prompted for. When standard input is not a terminal, the first
 line of standard input is used instead.";
 
-/// Largest reply accepted from a timestamp authority.
-const MAX_TSA_REPLY: u64 = 128 * 1024;
-/// Largest reply accepted from an OCSP responder.
-const MAX_OCSP_REPLY: u64 = 256 * 1024;
-
 type CliResult = Result<(), Box<dyn Error>>;
-
-/// An OCSP answer as received, with what checking it established.
-type Fetched = (Vec<u8>, plico_core::Revocation);
 
 #[derive(Default)]
 struct Options {
@@ -141,69 +131,24 @@ fn parse(args: &[&str]) -> Result<Command, String> {
 }
 
 /// The roots to trust: the given file, or else the operating system's.
-fn load_roots(ca: Option<&Path>) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
-    use rustls_pki_types::{CertificateDer, pem::PemObject};
-
-    let Some(path) = ca else {
-        let loaded = rustls_native_certs::load_native_certs();
-        let mut roots: Vec<Vec<u8>> = loaded.certs.iter().map(|c| c.as_ref().to_vec()).collect();
-        roots.extend(more_windows_roots());
-        roots.sort();
-        roots.dedup();
-        if roots.is_empty() {
-            return Err("no operating system roots found; give --ca <roots.pem>".into());
-        }
-        return Ok(roots);
-    };
-
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    // A DER certificate starts with a SEQUENCE; anything else is read as PEM.
-    let roots: Vec<Vec<u8>> = if bytes.first() == Some(&0x30) {
-        vec![bytes]
-    } else {
-        CertificateDer::pem_slice_iter(&bytes)
-            .map(|cert| cert.map(|c| c.as_ref().to_vec()))
-            .collect::<Result<_, _>>()
-            .map_err(|e| format!("cannot read certificates from {}: {e}", path.display()))?
-    };
-    if roots.is_empty() {
-        return Err(format!("no certificates in {}", path.display()).into());
-    }
-    Ok(roots)
-}
-
-/// The usual loader misses roots that Windows keeps in the machine-wide store
-/// and in its auto-updated third-party store (Microsoft's own time-stamping
-/// root is one).
-#[cfg(windows)]
-fn more_windows_roots() -> Vec<Vec<u8>> {
-    use schannel::cert_store::CertStore;
-
-    [
-        CertStore::open_local_machine("ROOT"),
-        CertStore::open_local_machine("AuthRoot"),
-        CertStore::open_current_user("AuthRoot"),
-    ]
-    .into_iter()
-    .flatten()
-    .flat_map(|store| {
-        store
-            .certs()
-            .map(|cert| cert.to_der().to_vec())
-            .collect::<Vec<_>>()
+fn trust(ca: Option<&Path>) -> Result<Trust, String> {
+    Ok(match ca {
+        Some(path) => Trust::Roots(read(path)?),
+        None => Trust::System,
     })
-    .collect()
 }
 
-#[cfg(not(windows))]
-fn more_windows_roots() -> Vec<Vec<u8>> {
-    Vec::new()
+fn read(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-fn report(verified: &plico_core::Verified) {
-    // The subject comes from a certificate, so print it escaped.
-    println!("signature  verified, signer {:?}", verified.signer);
-    println!("           chain trusted at the token's time");
+/// The option that can help with an error, in this client's terms.
+fn hint(error: &(dyn Error + 'static)) -> &'static str {
+    match error.downcast_ref::<plico_core::Error>() {
+        Some(plico_core::Error::Refused(_)) => " (see --ca)",
+        Some(plico_core::Error::Trust(_)) => " (give --ca <roots.pem>)",
+        _ => "",
+    }
 }
 
 fn main() -> ExitCode {
@@ -231,7 +176,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("error: {error}");
+            eprintln!("error: {error}{}", hint(error.as_ref()));
             ExitCode::FAILURE
         }
     }
@@ -245,65 +190,29 @@ fn stamp(options: &Options) -> CliResult {
         .ok_or("the file has no UTF-8 name")?;
     let output = match &options.output {
         Some(path) => path.clone(),
-        None => file.with_file_name(format!("{name}.plico")),
+        None => file.with_file_name(plico_core::default_bundle_name(name)),
     };
-    refuse_existing(&output)?;
+    plico_core::ensure_absent(&output)?;
 
-    let data =
-        Zeroizing::new(fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?);
-    stamp_bytes(name, &data, options, &output)
+    let data = Zeroizing::new(read(file)?);
+    let config = stamp_config(options)?;
+    let password = read_password(true)?;
+    let stamped = plico_core::stamp(name, &data, &password, &config)?;
+    save(&output, &stamped)
 }
 
-fn stamp_bytes(name: &str, data: &[u8], options: &Options, output: &Path) -> CliResult {
-    let url = options.tsa.as_deref().ok_or("--tsa is required")?;
-    let roots = load_roots(options.ca.as_deref())?;
-    let password = read_password(true)?;
+fn stamp_config(options: &Options) -> Result<StampConfig, Box<dyn Error>> {
+    Ok(StampConfig {
+        tsa_url: options.tsa.clone().ok_or("--tsa is required")?,
+        trust: trust(options.ca.as_deref())?,
+        ocsp: !options.no_ocsp,
+    })
+}
 
-    let request = TimestampRequest::new(plico_core::sha256(data))?;
-    let token = request_token(&request, url)?;
-    // Nothing is written for a token that does not check out.
-    let verified = plico_core::verify(token.der(), &roots)
-        .map_err(|e| format!("the authority's reply was refused: {e} (see --ca)"))?;
-    // A revoked certificate stops the stamp. Any other trouble with revocation
-    // is reported and the stamp goes ahead: it stays valid, and `upgrade` can
-    // add the answer later.
-    let mut revocation_note = None;
-    let revocation = if options.no_ocsp {
-        None
-    } else {
-        match fetch_revocation(&verified) {
-            Ok(fetched) => fetched,
-            Err(error)
-                if error
-                    .downcast_ref::<plico_core::Error>()
-                    .is_some_and(|e| matches!(e, plico_core::Error::Revoked)) =>
-            {
-                return Err(error);
-            }
-            Err(error) => {
-                revocation_note = Some(error.to_string());
-                None
-            }
-        }
-    };
-    let ocsp = revocation.as_ref().map(|(bytes, _)| bytes.as_slice());
-    let sealed = plico_core::seal(name, data, &token, ocsp, &password)?;
-
-    write_file(output, &sealed, false)?;
-
+fn save(output: &Path, stamped: &plico_core::Stamped) -> CliResult {
+    plico_core::save_new(output, &stamped.bundle)?;
     println!("wrote {}", output.display());
-    println!("time       {} (authority's claim)", token.gen_time()?);
-    report(&verified);
-    match &revocation {
-        Some((_, revocation)) => report_revocation(revocation, true),
-        None if options.no_ocsp => println!("revocation  skipped (--no-ocsp)"),
-        None if revocation_note.is_some() => println!(
-            "revocation  NOT stored: {}
-            the stamp is still valid; try `plico upgrade` later",
-            revocation_note.as_deref().unwrap_or_default()
-        ),
-        None => println!("revocation  none stored: the certificate names no responder"),
-    }
+    print!("{stamped}");
     Ok(())
 }
 
@@ -313,18 +222,10 @@ fn write(options: &Options) -> CliResult {
         Some(path) => path.clone(),
         None => ask_output()?,
     };
-    refuse_existing(&output)?;
+    plico_core::ensure_absent(&output)?;
     let name = output
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .filter(|stem| !stem.is_empty())
-        .map(|stem| {
-            if stem.contains('.') {
-                stem.to_owned()
-            } else {
-                format!("{stem}.txt")
-            }
-        })
+        .file_name()
+        .and_then(|name| name.to_str())
         .ok_or("the output has no UTF-8 name")?;
 
     let temporary = tempfile::Builder::new()
@@ -339,10 +240,11 @@ fn write(options: &Options) -> CliResult {
     let _ = fs::write(&temporary, vec![0u8; data.len()]);
     drop(temporary);
 
-    if data.iter().all(u8::is_ascii_whitespace) {
-        return Err("nothing was written, so nothing was stamped".into());
-    }
-    stamp_bytes(&name, &data, options, &output)
+    plico_core::check_note(&data)?;
+    let config = stamp_config(options)?;
+    let password = read_password(true)?;
+    let stamped = plico_core::stamp_note(name, &data, &password, &config)?;
+    save(&output, &stamped)
 }
 
 fn run_editor(path: &Path) -> CliResult {
@@ -379,187 +281,35 @@ fn ask_output() -> Result<PathBuf, Box<dyn Error>> {
 fn verify(options: &Options) -> CliResult {
     let bundle = options.input.as_deref().ok_or("a bundle is required")?;
     if let Some(path) = &options.extract {
-        refuse_existing(path)?;
+        plico_core::ensure_absent(path)?;
     }
-    let roots = load_roots(options.ca.as_deref())?;
-    let bytes = fs::read(bundle).map_err(|e| format!("cannot read {}: {e}", bundle.display()))?;
+    let trust = trust(options.ca.as_deref())?;
+    let bytes = read(bundle)?;
     let password = read_password(false)?;
-    let opened = plico_core::open(&bytes, &password)?;
-
-    // The name comes from the file, so print it escaped.
-    println!("file name  {:?}", opened.name);
-    println!("size       {} bytes", opened.data.len());
-    println!("sha256     {}", hex(opened.token.hash()));
-    println!(
-        "time       {} (authority's claim)",
-        opened.token.gen_time()?
-    );
-    println!("the token covers the file and matches the plaintext copy");
-    let verified = plico_core::verify(opened.token.der(), &roots);
-    let mut revocation_ok = true;
-    match &verified {
-        Ok(verified) => {
-            report(verified);
-            match &opened.ocsp {
-                None => println!(
-                    "revocation  none stored; `plico upgrade` can add it while the responder still answers"
-                ),
-                Some(answer) => match verified.check_revocation(answer) {
-                    Ok(revocation) => report_revocation(&revocation, false),
-                    Err(error) => {
-                        revocation_ok = false;
-                        println!("revocation  NOT verified: {error}");
-                    }
-                },
-            }
-        }
-        Err(error) => println!("signature  NOT verified: {error}"),
-    }
+    let checked = plico_core::verify(&bytes, &password, &trust)?;
+    print!("{checked}");
 
     if let Some(path) = &options.extract {
-        write_file(path, &opened.data, false)?;
+        plico_core::save_new(path, &checked.data)?;
         println!("extracted {}", path.display());
     }
     // The file is still handed over above, but the exit status says whether the
     // authority could be trusted.
-    verified.map_err(Box::<dyn Error>::from)?;
-    if !revocation_ok {
-        return Err("the stored revocation answer did not check out".into());
+    match checked.problem() {
+        Some(problem) => Err(problem.into()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
-/// Asks the issuer's responder about the signer certificate again and keeps
-/// the newer answer. Works on the clear part of the bundle: no password.
 fn upgrade(options: &Options) -> CliResult {
     let path = options.input.as_deref().ok_or("a bundle is required")?;
-    let roots = load_roots(options.ca.as_deref())?;
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let evidence = plico_core::bundled_evidence(&bytes)?;
-    let verified = plico_core::verify(&evidence.token, &roots)?;
-    report(&verified);
-
-    let Some((answer, fresh)) = fetch_revocation(&verified)? else {
-        return Err("the signer certificate names no OCSP responder".into());
-    };
-    if let Some(old) = &evidence.ocsp {
-        let old = verified.check_revocation(old)?;
-        if fresh.this_update <= old.this_update {
-            println!("revocation  the responder has nothing newer than what is stored");
-            report_revocation(&old, false);
-            return Ok(());
-        }
+    let trust = trust(options.ca.as_deref())?;
+    let outcome = plico_core::upgrade(&read(path)?, &trust)?;
+    if let Upgrade::Updated { bundle, .. } = &outcome {
+        plico_core::replace(path, bundle)?;
+        println!("updated {}", path.display());
     }
-
-    let upgraded = plico_core::replace_ocsp(&bytes, &answer)?;
-    write_file(path, &upgraded, true)?;
-    println!("updated {}", path.display());
-    report_revocation(&fresh, true);
-    Ok(())
-}
-
-/// Asks the responder and checks its answer. `None` when the certificate names
-/// no responder.
-fn fetch_revocation(verified: &plico_core::Verified) -> Result<Option<Fetched>, Box<dyn Error>> {
-    let Some(query) = verified.ocsp_query()? else {
-        return Ok(None);
-    };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    let answer = agent
-        .post(&query.url)
-        .header("Content-Type", "application/ocsp-request")
-        .send(&query.body[..])
-        .and_then(|mut reply| {
-            reply
-                .body_mut()
-                .with_config()
-                .limit(MAX_OCSP_REPLY)
-                .read_to_vec()
-        })
-        .map_err(|e| {
-            format!(
-                "cannot get revocation data from {}: {e} (--no-ocsp skips it)",
-                query.url
-            )
-        })?;
-    let revocation = verified.check_revocation(&answer)?;
-    Ok(Some((answer, revocation)))
-}
-
-fn report_revocation(revocation: &plico_core::Revocation, fresh: bool) {
-    println!(
-        "revocation  certificate was good as of {} (answer produced {}{})",
-        revocation.this_update,
-        revocation.produced_at,
-        if fresh { ", just fetched" } else { "" },
-    );
-    if revocation.covers_stamp {
-        println!(
-            "            produced {} after the stamp, so it covers the stamp",
-            span(revocation.seconds_after_stamp)
-        );
-    } else {
-        println!(
-            "            but that is {} BEFORE the stamp (the responder serves cached answers),",
-            span(-revocation.seconds_after_stamp)
-        );
-        println!(
-            "            so it does not yet prove anything about the stamp: run `plico upgrade` later"
-        );
-    }
-}
-
-fn span(seconds: i64) -> String {
-    let (hours, minutes) = (seconds / 3600, seconds % 3600 / 60);
-    if hours > 0 {
-        format!("{hours} h {minutes} min")
-    } else {
-        format!("{minutes} min")
-    }
-}
-
-fn request_token(request: &TimestampRequest, url: &str) -> Result<TimestampToken, Box<dyn Error>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .into();
-    let reply = agent
-        .post(url)
-        .header("Content-Type", "application/timestamp-query")
-        .send(&request.to_der()?[..])?
-        .body_mut()
-        .with_config()
-        .limit(MAX_TSA_REPLY)
-        .read_to_vec()?;
-    Ok(request.accept(&reply)?)
-}
-
-fn refuse_existing(path: &Path) -> Result<(), String> {
-    if path.exists() {
-        return Err(format!("{} already exists", path.display()));
-    }
-    Ok(())
-}
-
-/// Writes through a temporary file beside the target, so a failure leaves no
-/// half-written file. Refuses to replace an existing file unless told to.
-fn write_file(target: &Path, bytes: &[u8], replace: bool) -> CliResult {
-    let directory = match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    let mut temporary = NamedTempFile::new_in(directory)?;
-    io::Write::write_all(temporary.as_file_mut(), bytes)?;
-    temporary.as_file().sync_all()?;
-    let persisted = if replace {
-        temporary.persist(target)
-    } else {
-        temporary.persist_noclobber(target)
-    };
-    persisted.map_err(|e| format!("cannot write {}: {}", target.display(), e.error))?;
+    print!("{outcome}");
     Ok(())
 }
 
@@ -577,8 +327,4 @@ fn read_password(confirm: bool) -> Result<Zeroizing<String>, Box<dyn Error>> {
         return Err("passwords do not match".into());
     }
     Ok(password)
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
