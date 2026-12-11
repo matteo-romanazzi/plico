@@ -30,9 +30,13 @@ the authority only ever sees a salted fingerprint. You could ask an AI agent to
 run the steps for you, but it may need to read your file to do it. An agent that
 runs Plico does not have to.
 
-Plico has **no file format of its own** for the proof or the encryption. A proof
-may be needed years from now, so it should not depend on Plico still being
-around. A `.plico` file is a plain zip of standard parts.
+### Why not a new file format?
+
+With coding agents, inventing a file format is almost free. Making it last isn't:
+it needs independent tools, scrutiny and people who can still read it years from
+now. Existing standards already have those, so Plico spends its effort on making
+them easy to use. A `.plico` file is a plain zip of standard parts, and a proof
+does not depend on Plico still being around.
 
 ## How it works
 
