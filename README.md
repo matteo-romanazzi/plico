@@ -1,9 +1,6 @@
 # Plico
 
-> **Not audited.** Nobody independent has reviewed the code, revocation evidence
-> has gaps, and Plico is not a qualified timestamp service, so a stamp carries no
-> legal weight by itself. Within 1.x, bundles made by one release open in later
-> ones. See [known limitations](docs/details.md#known-limitations).
+> **Not audited.** Code did not receive an indipendent audit (yet), development is still active and output format might change without notice.
 
 *Plico* is Italian for a sealed packet of documents. Like a letter, yours is
 sealed, with the postmark on the outside: the contents need your password, while
