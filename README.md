@@ -1,6 +1,6 @@
 # Plico
 
-> **Not audited.** Code did not receive an indipendent audit (yet), development is still active and output format might change without notice.
+> **Not audited.** Code did not receive an independent audit (yet), development is still active and output format might change without notice.
 
 *Plico* is Italian for a sealed packet of documents. Like a letter, yours is
 sealed, with the postmark on the outside: the contents need your password, while

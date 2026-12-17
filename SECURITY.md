@@ -16,9 +16,8 @@ There is no guaranteed response time.
 
 ## Supported versions
 
-Security fixes go into the latest 1.x release. Older 1.x releases are not patched
-separately: upgrade to the latest. Releases before 1.0.0 (the `v0.1.0`
-pre-release uses an old, incompatible format) are not supported.
+Security fixes go into the latest release. Older releases are not patched
+separately: upgrade to the latest.
 
 ## Already known
 
