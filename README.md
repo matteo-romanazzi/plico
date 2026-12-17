@@ -28,18 +28,21 @@ Check it against the `.sha256` file beside it first. Other platforms: install
 [Rust](https://rustup.rs) and run `cargo build --release -p plico-cli`.
 
 ```bash
-plico stamp idea.txt --tsa <url of an RFC 3161 authority>   # writes idea.txt.plico
+plico stamp idea.txt --tsa digicert           # writes idea.txt.plico
 plico check idea.txt.plico                    # the postmark: no password, any file size
 plico verify idea.txt.plico                   # decrypt and check everything
 plico verify idea.txt.plico --extract out/    # also write the files into out/
 plico upgrade idea.txt.plico                  # fetch newer revocation answers, no password
 ```
 
+`plico providers` lists authorities that need no account, including two
+qualified under EU rules. Pick one and give its name: `--tsa digicert`.
+
 More ways to stamp:
 
 ```bash
-plico stamp contract.pdf photo.jpg --tsa <url> -o case.plico   # several files, one timestamp
-plico write --tsa <url> -o idea.txt.plico                      # type a note in your editor
+plico stamp contract.pdf photo.jpg --tsa digicert -o case.plico   # several files, one timestamp
+plico write --tsa digicert -o idea.txt.plico                      # type a note in your editor
 ```
 
 You are prompted for the password (when standard input is not a terminal, its

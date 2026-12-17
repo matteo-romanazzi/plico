@@ -9,7 +9,8 @@
 //! - [`check`] checks the postmark outside one, without the password (offline);
 //! - [`verify`] opens one and checks everything, and [`extract`] also writes
 //!   the files out (offline);
-//! - [`upgrade`] fetches newer revocation evidence (goes online).
+//! - [`upgrade`] fetches newer revocation evidence (goes online);
+//! - [`PROVIDERS`] lists timestamp authorities the user can choose from.
 //!
 //! Files are read and written as streams, never loaded whole, so their size is
 //! not limited by memory. Nothing takes a path: files come in as names and
@@ -23,6 +24,7 @@ mod net;
 mod ocsp;
 mod ops;
 mod package;
+mod providers;
 mod random;
 mod report;
 mod seal;
@@ -40,5 +42,6 @@ pub use ops::{
     upgrade, verify, write_upgraded,
 };
 pub use package::{FileInfo, InputFile};
+pub use providers::{PROVIDERS, PROVIDERS_CHECKED, Provider};
 pub use storage::{ensure_absent, replace, replace_with, save_new, write_new};
 pub use trust::Trust;

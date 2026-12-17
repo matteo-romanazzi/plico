@@ -3,10 +3,12 @@
 use rustls_pki_types::{CertificateDer, pem::PemObject};
 
 use crate::Error;
+use crate::providers::PROVIDERS;
 
 /// The roots a timestamp authority's chain may end at.
 pub enum Trust {
-    /// The operating system's trusted roots.
+    /// The operating system's trusted roots, and the certificates of the
+    /// [`PROVIDERS`] they lack.
     System,
     /// Only these certificates, as the bytes of a PEM or DER file. Use this for
     /// a private authority, or on a platform with no readable system store.
@@ -32,7 +34,14 @@ fn system_roots() -> Result<Vec<Vec<u8>>, Error> {
     if roots.is_empty() {
         return Err(Error::Trust("no operating system roots found"));
     }
+    roots.extend(shipped_roots());
     Ok(roots)
+}
+
+fn shipped_roots() -> impl Iterator<Item = Vec<u8>> {
+    PROVIDERS
+        .iter()
+        .filter_map(|provider| provider.certificate.map(<[u8]>::to_vec))
 }
 
 fn parse_roots(bytes: &[u8]) -> Result<Vec<Vec<u8>>, Error> {

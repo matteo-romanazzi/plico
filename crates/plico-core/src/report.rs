@@ -8,6 +8,27 @@ use crate::ops::{
     Certificate, Checked, Postmark, StampRevocation, Stamped, StoredRevocation, Upgrade,
     UpgradeRevocation,
 };
+use crate::providers::Provider;
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let status = if self.qualified {
+            "qualified (EU)"
+        } else {
+            "not qualified"
+        };
+        writeln!(f, "{}: {}, {status}", self.id, self.name)?;
+        writeln!(f, "  url          {}", self.url)?;
+        writeln!(f, "  revocation   {}", self.revocation)?;
+        if self.certificate.is_some() {
+            writeln!(f, "  certificate  comes with Plico")?;
+        }
+        if let Some(limit) = self.limit {
+            writeln!(f, "  limit        {limit}")?;
+        }
+        Ok(())
+    }
+}
 
 fn signature(f: &mut fmt::Formatter<'_>, signer: &str) -> fmt::Result {
     // The subject comes from a certificate, so print it escaped.

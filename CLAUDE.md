@@ -32,5 +32,5 @@ its signature and certificate chain (`verify.rs`, on `rustls-webpki`) at the
 token's own time. OCSP answers for every certificate below the root are stored
 and checked offline (`ocsp.rs`); they may predate the stamp until `plico
 upgrade`. CRLs are not read, nor the ESS `signingCertificateV2` binding. Tried
-against eight public authorities (see `docs/details.md`); SHA-1 and ECDSA-SHA-512
+against ten public authorities (see `docs/details.md`); SHA-1 and ECDSA-SHA-512
 signers are refused. The format may still change before 1.0.
