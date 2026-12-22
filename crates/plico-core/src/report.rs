@@ -12,12 +12,7 @@ use crate::providers::Provider;
 
 impl fmt::Display for Provider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let status = if self.qualified {
-            "qualified (EU)"
-        } else {
-            "not qualified"
-        };
-        writeln!(f, "{}: {}, {status}", self.id, self.name)?;
+        writeln!(f, "{}: {}", self.id, self.name)?;
         writeln!(f, "  url          {}", self.url)?;
         writeln!(f, "  revocation   {}", self.revocation)?;
         if self.certificate.is_some() {

@@ -35,8 +35,7 @@ plico verify idea.txt.plico --extract out/    # also write the files into out/
 plico upgrade idea.txt.plico                  # fetch newer revocation answers, no password
 ```
 
-`plico providers` lists authorities that need no account, including two
-qualified under EU rules. Pick one and give its name: `--tsa digicert`.
+`plico providers` lists authorities that need no account. Pick one and give its name: `--tsa digicert`.
 
 More ways to stamp:
 

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Plico</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <nav>
+      <p class="heading">Vaults</p>
+      <ul id="vaults"></ul>
+      <button id="add-vault" data-icon="add">Add vault…</button>
+      <button id="example-vault" data-icon="sparkle">Example vaults</button>
+      <span class="space"></span>
+      <button data-screen="open" data-icon="verify">Verify</button>
+    </nav>
+
+    <main>
+      <p id="notice" role="status" hidden></p>
+
+      <section id="vault">
+        <div id="gate" class="pane" hidden>
+          <span data-icon="lockClosed"></span>
+          <h2 id="gate-title"></h2>
+          <p>
+            <button id="gate-unlock" class="primary" data-icon="lockOpen">Unlock</button>
+            <button id="gate-browse" data-icon="folderOpen">Browse</button>
+          </p>
+          <p class="small">
+            Browsing shows names and timestamps. Opening what is inside needs the password.
+          </p>
+        </div>
+        <header class="bar" id="vault-bar">
+          <button id="new-plico" class="primary" data-icon="add">New plico</button>
+          <button id="new-folder" data-icon="folderAdd">New folder</button>
+          <span class="space"></span>
+          <input type="search" id="search" placeholder="Search by name" aria-label="Search by name" />
+        </header>
+        <div class="pane" id="vault-list">
+          <div id="path" aria-label="Folder"></div>
+          <ul id="bundles"></ul>
+          <p class="empty" id="vault-empty"></p>
+        </div>
+      </section>
+
+      <section id="draft" hidden>
+        <header class="bar">
+          <button id="draft-back" data-icon="arrowLeft">Vault</button>
+          <input type="text" id="draft-name" aria-label="Name of this plico" title="Rename" />
+          <span class="space"></span>
+          <button id="add-note" data-icon="noteEdit">New note</button>
+          <button id="add-files" data-icon="add">Add files…</button>
+        </header>
+        <p id="draft-warning" class="warning"></p>
+        <div class="split">
+          <ul id="items" class="list" role="listbox" aria-label="What is in this plico"></ul>
+          <div class="column">
+        <div id="toolbar" role="toolbar" aria-label="Formatting">
+          <button data-do="bold" data-icon="textBold" title="Bold (Ctrl+B)" aria-label="Bold (Ctrl+B)"></button>
+          <button data-do="italic" data-icon="textItalic" title="Italic (Ctrl+I)" aria-label="Italic (Ctrl+I)"></button>
+          <button data-do="heading" data-icon="textHeader2" title="Heading" aria-label="Heading"></button>
+          <button data-do="bullets" data-icon="textBulletListLtr" title="Bulleted list" aria-label="Bulleted list"></button>
+          <button data-do="numbers" data-icon="textNumberListLtr" title="Numbered list" aria-label="Numbered list"></button>
+          <button data-do="quote" data-icon="textQuote" title="Quote" aria-label="Quote"></button>
+          <button data-do="image" data-icon="imageAdd" title="Add a picture" aria-label="Add a picture"></button>
+          <button data-do="undo" data-icon="arrowUndo" title="Undo (Ctrl+Z)" aria-label="Undo (Ctrl+Z)"></button>
+          <button data-do="redo" data-icon="arrowRedo" title="Redo (Ctrl+Y)" aria-label="Redo (Ctrl+Y)"></button>
+        </div>
+            <input type="text" id="note-name" aria-label="Name of this note" placeholder="Name this note" hidden />
+            <div id="note-area" class="pane"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="open" hidden>
+        <header class="bar" id="open-bar">
+          <button id="back" data-icon="arrowLeft" hidden>Vault</button>
+          <button id="verify-another" data-icon="open">Verify another</button>
+          <span class="space"></span>
+          <span id="result" class="small" role="status"></span>
+          <button id="extract" hidden data-icon="arrowDownload">Extract all…</button>
+          <button id="share" data-icon="share" class="primary" hidden>Share proof…</button>
+          <button id="upgrade" hidden data-icon="arrowSync">Upgrade</button>
+        </header>
+        <div class="pane" id="no-bundle">
+          <h2>Verify a proof</h2>
+          <p>Check what someone shared with you. No password or account is needed.</p>
+          <div id="drop-zone">
+            <svg id="drop-shield" viewBox="0 0 48 48" aria-hidden="true"></svg>
+            <p>Drag the proof (.zip) here</p>
+            <button id="choose-bundle" class="primary" data-icon="open">Choose file…</button>
+          </div>
+        </div>
+        <div id="bundle" hidden>
+          <p id="sample-warning" class="warning"></p>
+          <div id="verdict">
+            <svg id="shield" viewBox="0 0 48 48" role="img" aria-label="Status"></svg>
+            <h2 id="bundle-name"></h2>
+            <strong id="headline"></strong>
+            <p id="match" class="small"></p>
+            <details id="timestamp">
+              <summary>Timestamp details</summary>
+              <dl id="details"></dl>
+              <button id="other-verdict">Mock-up: switch between good and bad</button>
+            </details>
+          </div>
+          <div id="locked" class="pane">
+            <form id="unlock">
+              <label>Password <input type="password" id="open-password" autocomplete="off" /></label>
+              <p class="row"><button class="primary">Unlock</button> <span class="small" id="unlock-hint">Any password works here.</span></p>
+            </form>
+          </div>
+          <div id="contents" hidden>
+            <ul id="entries" class="list" role="listbox" aria-label="Files in the bundle"></ul>
+            <div id="preview"></div>
+          </div>
+        </div>
+      </section>
+
+      <footer>
+        <span>Preview: only proofs work on real files so far.</span>
+        <button id="ask-stamp" class="primary" data-icon="lockClosed">Stamp…</button>
+      </footer>
+    </main>
+
+    <div id="menu" role="menu" hidden></div>
+
+    <dialog id="delete-dialog">
+      <h2 id="delete-title"></h2>
+      <p id="delete-consequence"></p>
+      <p class="row end">
+        <button type="button" id="delete-no">Cancel</button>
+        <button type="button" id="delete-yes" class="danger">Delete</button>
+      </p>
+    </dialog>
+
+    <dialog id="folder-dialog">
+      <form id="folder-fields" autocomplete="off">
+        <h2>New folder</h2>
+        <label>Name <input type="text" id="folder-name" /></label>
+        <p class="small">Mock-up: nothing is created on disk.</p>
+        <p class="row end">
+          <span class="small" id="folder-problem" role="alert"></span>
+          <button type="button" id="folder-cancel">Cancel</button>
+          <button class="primary">Create</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="share-dialog">
+      <form id="share-fields" autocomplete="off">
+        <h2>Share proof</h2>
+        <p>
+          Saves one zip with the files, their timestamp and instructions for checking
+          them without Plico.
+        </p>
+        <div class="caution" role="note">
+          <strong>The proof is not encrypted.</strong>
+          Whoever gets it can read every file in this plico.
+        </div>
+        <label>Password <input type="password" id="share-password" autocomplete="off" /></label>
+        <p class="small" id="share-status" role="status"></p>
+        <p class="row end">
+          <button type="button" id="share-cancel">Cancel</button>
+          <button class="primary" id="share-save">Choose where to save…</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="unlock-dialog">
+      <form id="unlock-fields" autocomplete="off">
+        <h2 id="unlock-title"></h2>
+        <label>Password <input type="password" id="vault-password" autocomplete="off" /></label>
+        <p class="small">Mock-up: any password works, and none is kept.</p>
+        <p class="row end">
+          <button type="button" id="unlock-cancel">Cancel</button>
+          <button class="primary">Unlock</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="new-dialog">
+      <form id="new-fields" autocomplete="off">
+        <h2>New plico</h2>
+        <label>Name <input type="text" id="new-name" /></label>
+        <div id="new-secret">
+          <label>Password <input type="password" id="new-password" autocomplete="off" /></label>
+          <label>Repeat password <input type="password" id="new-repeat" autocomplete="off" /></label>
+          <p class="small">
+            Plico remembers it until you lock the vault. There is no way to recover a
+            forgotten password.
+          </p>
+        </div>
+        <p class="small" id="new-known">It gets the password you unlocked with.</p>
+        <p class="row end">
+          <span class="small" id="new-problem" role="alert"></span>
+          <button type="button" id="new-cancel">Cancel</button>
+          <button class="primary">Create</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="stamp-dialog">
+      <form id="fields" autocomplete="off">
+        <h2>Stamp</h2>
+        <label>Timestamp authority
+          <select id="authority"><option value="">Choose from the list…</option></select>
+        </label>
+        <label>Or its web address <input type="url" id="tsa" placeholder="https://…" /></label>
+        <p id="about" class="small" hidden></p>
+        <p class="small">The plico keeps the password you gave it.</p>
+        <details id="advanced">
+          <summary>Advanced</summary>
+          <p class="row">
+            <button type="button" id="choose-roots">Trust only these roots…</button>
+            <span id="roots">the system's roots and Plico's</span>
+            <button type="button" id="clear-roots" title="Remove" hidden>✖</button>
+          </p>
+          <label id="ocsp" class="check">
+            <input type="checkbox" id="skip-ocsp" /> Do not ask for revocation answers
+          </label>
+        </details>
+        <div class="caution" role="note">
+          <strong>Stamping is final.</strong>
+          Your notes are saved as PDFs.
+          Once stamped, this plico can’t be edited in Plico. Other tools can still change
+          the files, but a changed file loses the stamp’s proof of its date and integrity.
+        </div>
+        <p class="row end">
+          <button type="button" id="cancel">Cancel</button>
+          <span class="small" id="stamp-problem" role="alert"></span>
+          <button class="primary">Pretend to stamp</button>
+        </p>
+      </form>
+    </dialog>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

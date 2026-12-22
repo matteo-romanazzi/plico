@@ -1,0 +1,26 @@
+[package]
+name = "plico-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Desktop window for the Plico record engine"
+readme = "../../README.md"
+publish = false
+
+[[bin]]
+name = "plico-gui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+plico-core = { path = "../plico-core" }
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-dialog = "2"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tempfile = "3"

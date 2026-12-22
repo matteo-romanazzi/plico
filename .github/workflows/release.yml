@@ -54,7 +54,7 @@ jobs:
               ;;
           esac
       - name: Test
-        run: cargo test --locked --workspace --target "$TARGET"
+        run: cargo test --locked --workspace --exclude plico-gui --target "$TARGET"
       - name: Build
         run: cargo build --locked --release -p plico-cli --target "$TARGET"
       - name: Smoke test

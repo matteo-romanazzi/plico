@@ -359,9 +359,18 @@ fn unseal<R: Read + Seek>(
         ));
     }
     let scan = package::scan(&mut asic.data()?, sink)?;
+    conclude(&token, &ocsp, scan, &roots)
+}
 
-    let token = TimestampToken::from_der(&token, scan.sha256)?;
-    let (signature, certificates) = judge(token.der(), &ocsp, &roots);
+/// Checks a token against the package that was read, and what is stored with it.
+pub(crate) fn conclude(
+    token: &[u8],
+    ocsp: &[Vec<u8>],
+    scan: package::Scan,
+    roots: &[Vec<u8>],
+) -> Result<Checked, Error> {
+    let token = TimestampToken::from_der(token, scan.sha256)?;
+    let (signature, certificates) = judge(token.der(), ocsp, roots);
     Ok(Checked {
         sha256: *token.hash(),
         files: scan.files,

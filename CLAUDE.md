@@ -15,6 +15,10 @@ only.
   calls and saving files.
 - `crates/plico-cli`: command-line tool, a thin adapter over the library. Keep
   features out of it.
+- `crates/plico-gui`: desktop window (Tauri, TypeScript in `ui/`), also a thin
+  adapter. Only sharing a proof and verifying one work on real files; the rest is
+  a mock-up with made-up data. To run it: `npm ci && npm run build` in the crate,
+  then `cargo run -p plico-gui`.
 
 ## Commands
 
@@ -25,6 +29,9 @@ cargo fmt --all -- --check
 ```
 
 ## Current state
+
+`share_proof` writes an unencrypted zip of a bundle's files and timestamp, which
+`verify_proof` checks without a password.
 
 `stamp`, `write`, `check`, `verify` and `upgrade` work end to end, and files are
 streamed. Before accepting a token, Plico checks its status, hash and nonce, then

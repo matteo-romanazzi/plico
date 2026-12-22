@@ -10,6 +10,9 @@
 //! - [`verify`] opens one and checks everything, and [`extract`] also writes
 //!   the files out (offline);
 //! - [`upgrade`] fetches newer revocation evidence (goes online);
+//! - [`share_proof`] takes the files and timestamp out of the encryption, to
+//!   hand to someone (offline);
+//! - [`verify_proof`] checks what was handed over, without a password;
 //! - [`PROVIDERS`] lists timestamp authorities the user can choose from.
 //!
 //! Files are read and written as streams, never loaded whole, so their size is
@@ -24,6 +27,7 @@ mod net;
 mod ocsp;
 mod ops;
 mod package;
+mod proof;
 mod providers;
 mod random;
 mod report;
@@ -42,6 +46,7 @@ pub use ops::{
     upgrade, verify, write_upgraded,
 };
 pub use package::{FileInfo, InputFile};
+pub use proof::{extract_proof, read_proof_file, share_proof, verify_proof};
 pub use providers::{PROVIDERS, PROVIDERS_CHECKED, Provider};
 pub use storage::{ensure_absent, replace, replace_with, save_new, write_new};
 pub use trust::Trust;

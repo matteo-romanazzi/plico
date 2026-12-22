@@ -147,26 +147,22 @@ stamp legally qualified. The time is the authority's claim.
 were tried on 2026-12-17 with a random file (only a SHA-256 was sent). This is
 what happened, not an endorsement, and authorities change.
 
-| Authority | Qualified (EU) | Revocation answers stored |
-|---|---|---|
-| APED `timestamp.aped.gov.gr/qtss` | yes | signer; the intermediate names no responder |
-| Cartão de Cidadão `ts.cartaodecidadao.pt/tsa/server` | yes | signer |
-| Certum `time.certum.pl` | no | intermediate; the responder answers "unknown" for the signer |
-| DigiCert `timestamp.digicert.com` | no | whole chain |
-| GlobalSign `timestamp.globalsign.com/tsa/r6advanced1` | no | whole chain |
-| Microsoft `timestamp.acs.microsoft.com` | no | none: no responder named |
-| Sectigo `timestamp.sectigo.com` | no | whole chain |
-| SSL.com `ts.ssl.com` | no | none: no responder named |
+| Authority | Revocation answers stored |
+|---|---|
+| APED `timestamp.aped.gov.gr/qtss` | signer; the intermediate names no responder |
+| Cartão de Cidadão `ts.cartaodecidadao.pt/tsa/server` | signer |
+| Certum `time.certum.pl` | intermediate; the responder answers "unknown" for the signer |
+| DigiCert `timestamp.digicert.com` | whole chain |
+| GlobalSign `timestamp.globalsign.com/tsa/r6advanced1` | whole chain |
+| Microsoft `timestamp.acs.microsoft.com` | none: no responder named |
+| Sectigo `timestamp.sectigo.com` | whole chain |
+| SSL.com `ts.ssl.com` | none: no responder named |
 
 Refused, as tried on 2026-12-06: Apple `timestamp.apple.com/ts01` signs with
 SHA-1, and FreeTSA `freetsa.org/tsr` uses ECDSA with SHA-512, which the crypto
 backend does not support.
 
-"Qualified" means the EU Trusted List showed the service as granted on the day it
-was tried. Plico does not read that list, so it cannot confirm this when you
-check a stamp.
-
-Windows does not trust the two qualified authorities' certificates, so Plico
+Windows does not trust APED's or Cartão de Cidadão's certificates, so Plico
 ships them and trusts them beside the system's roots: the APED Global Root CA,
 and Portugal's "EC de Assinatura Digital Qualificada do Cartão de Cidadão
 0018". The latter is an issuing CA, not a root, so its own revocation is not

@@ -1,8 +1,7 @@
 //! Timestamp authorities a user can choose from. Plico picks none of them.
 //!
 //! An entry is what one real stamp showed on [`PROVIDERS_CHECKED`], so change
-//! the date only after trying every entry again. "Qualified" was read from the
-//! EU Trusted List on that day; Plico does not read the list itself.
+//! the date only after trying every entry again.
 
 /// When every entry of [`PROVIDERS`] was last tried.
 pub const PROVIDERS_CHECKED: &str = "2026-12-17";
@@ -15,8 +14,6 @@ pub struct Provider {
     pub name: &'static str,
     /// What to stamp with.
     pub url: &'static str,
-    /// Whether the EU Trusted List showed it as a qualified timestamp service.
-    pub qualified: bool,
     /// The certificate (DER) Plico ships and trusts, for an authority that
     /// operating systems do not.
     pub certificate: Option<&'static [u8]>,
@@ -36,20 +33,18 @@ const fn public(
         id,
         name,
         url,
-        qualified: false,
         certificate: None,
         revocation,
         limit: None,
     }
 }
 
-/// Qualified ones first, otherwise by name. The order is not a recommendation.
+/// By name. The order is not a recommendation.
 pub const PROVIDERS: &[Provider] = &[
     Provider {
         id: "aped",
         name: "APED (Greek public administration)",
         url: "https://timestamp.aped.gov.gr/qtss",
-        qualified: true,
         certificate: Some(include_bytes!("roots/aped-root.der")),
         revocation: "signer only; the intermediate names no responder",
         limit: None,
@@ -58,7 +53,6 @@ pub const PROVIDERS: &[Provider] = &[
         id: "cartao-de-cidadao",
         name: "Cartão de Cidadão (Portugal)",
         url: "http://ts.cartaodecidadao.pt/tsa/server",
-        qualified: true,
         // Its tokens carry no intermediate, so the issuer itself is needed.
         certificate: Some(include_bytes!("roots/cartao-de-cidadao-0018.der")),
         revocation: "signer",
