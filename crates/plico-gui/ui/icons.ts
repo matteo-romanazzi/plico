@@ -33,6 +33,11 @@ import eyeOff from "@fluentui/svg-icons/icons/eye_off_20_regular.svg?raw";
 import copy from "@fluentui/svg-icons/icons/copy_20_regular.svg?raw";
 import settings from "@fluentui/svg-icons/icons/settings_20_regular.svg?raw";
 import dismiss from "@fluentui/svg-icons/icons/dismiss_20_regular.svg?raw";
+import tick from "@fluentui/svg-icons/icons/checkmark_20_filled.svg?raw";
+import lock from "@fluentui/svg-icons/icons/lock_closed_20_filled.svg?raw";
+import pen from "@fluentui/svg-icons/icons/edit_20_filled.svg?raw";
+import query from "@fluentui/svg-icons/icons/question_20_filled.svg?raw";
+import cross from "@fluentui/svg-icons/icons/dismiss_20_filled.svg?raw";
 
 const icons = {
   verify,
@@ -88,33 +93,32 @@ export function decorate() {
   }
 }
 
-/** The wax over the flap, and the ring pressed into it. */
-const seal = (wax: string, ring: string) =>
-  `<path fill="${wax}" d="M30.5 20.0Q30.9 21.7 29.8 23.0Q29.4 24.7 27.7 25.3Q26.5 26.7 24.8 26.5Q23.1 27.1 21.7 26.1Q19.9 25.9 19.1 24.3Q17.7 23.3 17.7 21.6Q16.9 20.0 17.7 18.4Q17.7 16.7 19.1 15.7Q19.9 14.1 21.7 13.9Q23.1 12.9 24.8 13.5Q26.5 13.3 27.7 14.7Q29.4 15.3 29.8 17.0Q30.9 18.3 30.5 20.0z"/>` +
-  `<circle cx="24" cy="20" r="3" fill="none" stroke="${ring}" stroke-width="1.4"/>`;
+/** The initial in its square: a serifed P, smaller here than in the app icon so
+ * that the badge does not cover it. */
+const initial = (accent: string) =>
+  `<g transform="translate(11 32.5) scale(.72) translate(-11 -32.5)">` +
+  `<rect x="11" y="24" width="17" height="17" rx="2.5" fill="${accent}" stroke="${accent}" stroke-width="2"/>` +
+  `<path transform="translate(19.5 32.5) scale(1.25) translate(-21.2 -32.75)" fill="#fbfaf6" fill-rule="evenodd" d="M15.5 26.5H22Q27 26.5 27 30.3Q27 34.2 22 34.2H20.8V37.5H22.5V39H16V37.5H17.6V28H15.5ZM20.8 28V32.7H21.5Q23.7 32.7 23.7 30.3Q23.7 28 21.5 28Z"/></g>`;
 
-/** A plico: a tall envelope, for sheets kept flat, with its flap sealed. */
-const body = (paper: string, flap: string, wax = "#e0a526", ring = "#9a6a08") =>
-  `<rect x="9" y="2" width="30" height="44" rx="2.500" fill="${paper}" stroke="${flap}" stroke-width="1.500"/>` +
-  `<path fill="${flap}" stroke="${flap}" stroke-width="1.500" stroke-linejoin="round" d="M9 3h30L24 20z"/>` +
-  seal(wax, ring);
-const badge = (colour: string, mark: string) =>
+/** A plico: a plain cover with a thread down it and its initial. */
+const body = (paper: string, accent: string) =>
+  `<rect x="8" y="2" width="32" height="44" rx="4" fill="${paper}" stroke="#8d8a83" stroke-width="2"/>` +
+  `<path d="M15.5 2.5v43" stroke="${accent}" stroke-width="2"/>` +
+  initial(accent);
+/** A Fluent glyph in white on a coloured disc. */
+const badge = (colour: string, glyph: string) =>
   `<circle cx="35" cy="36" r="11" fill="${colour}" stroke="#fff" stroke-width="2"/>` +
-  `<g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${mark}</g>`;
+  `<svg x="27.5" y="28.5" width="15" height="15" viewBox="0 0 20 20" fill="#fff" stroke="#fff" stroke-width=".8" stroke-linejoin="round">${glyph}</svg>`;
 
-const tick = '<path d="M29.5 36.5l4 4 7-8"/>';
-const lock = '<path d="M31 36h8v5h-8zM32.5 36v-2.5a2.5 2.5 0 015 0V36" stroke-width="2"/>';
-const blue = body("#f6ecd0", "#0f62c4");
+const cover = body("#fbfaf6", "#d5331f");
 
 /** What the badge on a plico says. A green tick is only for a bundle checked in full. */
 export const shields = {
-  verified: blue + badge("#107c10", tick),
-  locked: blue + badge("#5c5c5c", lock),
+  verified: cover + badge("#107c10", tick),
+  locked: cover + badge("#5c5c5c", lock),
   draft:
-    '<g fill="none" stroke="#8a8a8a" stroke-width="2.5" stroke-dasharray="5 3" stroke-linejoin="round"><rect x="9" y="2" width="30" height="44" rx="2.500"/><path d="M9 3l15 17 15-17"/></g>' +
-    badge("#b86e00", '<path d="M30.500 40.500l1-4 7-7 3 3-7 7z" stroke-width="2"/>'),
-  unknown:
-    body("#e4e4e4", "#7a7a7a", "#c4c4c4", "#6a6a6a") +
-    badge("#5c5c5c", '<path d="M31.5 32.5c0-5 8-5 7 0-.5 2.5-3.500 2.5-3.500 5.500M35 41.500v.1"/>'),
-  bad: body("#f7d9d9", "#b3261e") + badge("#7a1712", '<path d="M31 32l8 8M39 32l-8 8"/>'),
+    '<g fill="none" stroke="#8a8a8a" stroke-width="2" stroke-linecap="round" stroke-dasharray="4 4"><rect x="8" y="2" width="32" height="44" rx="4"/><path d="M15.5 3v42"/></g>' +
+    badge("#b86e00", pen),
+  unknown: body("#e4e4e4", "#7a7a7a") + badge("#5c5c5c", query),
+  bad: body("#f7d9d9", "#b3261e") + badge("#7a1712", cross),
 };
