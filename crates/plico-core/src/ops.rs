@@ -21,6 +21,9 @@ pub struct StampConfig {
     pub trust: Trust,
     /// Whether to ask the OCSP responders about the certificate chain.
     pub ocsp: bool,
+    /// For a bundle saved under another name: its real one, from
+    /// [`seal_name`](crate::seal_name).
+    pub sealed_name: Option<Vec<u8>>,
 }
 
 /// A finished stamp. `Display` gives the standard summary.
@@ -168,7 +171,8 @@ pub fn stamp<W: Write>(
     output: W,
 ) -> Result<Stamped, Error> {
     let roots = config.trust.roots()?;
-    assemble(files, password, output, |hash| {
+    let name = config.sealed_name.as_deref();
+    assemble(files, password, name, output, |hash| {
         let token = net::request_token(providers::url_of(&config.tsa_url), hash)?;
         let verified =
             signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
@@ -216,11 +220,13 @@ type Notarized<T> = (Vec<u8>, Vec<Vec<u8>>, T);
 fn assemble<W: Write, T>(
     files: &mut [InputFile],
     password: &str,
+    name: Option<&[u8]>,
     output: W,
     notarize: impl FnOnce([u8; 32]) -> Result<Notarized<T>, Error>,
 ) -> Result<T, Error> {
     package::check(files)?;
     let mut bundle = bundle::Writer::new(output)?;
+    bundle.name = name.map(<[u8]>::to_vec);
     let mut asic = asic::Writer::new(seal::encrypt_to(bundle.sealed(), password)?, package::NAME)?;
     let mut hashing = HashingWriter::new(&mut asic);
     package::write(files, &mut hashing)?;
@@ -273,6 +279,21 @@ fn note_name(bundle_name: &str) -> Result<String, Error> {
     } else {
         format!("{stem}.txt")
     })
+}
+
+/// The sealed name of a bundle whose name is hidden, to give to
+/// [`reveal_names`](crate::reveal_names). Needs no password and never reads the
+/// encrypted part.
+pub fn sealed_name<R: Read + Seek>(bundle: R) -> Result<Option<Vec<u8>>, Error> {
+    Ok(bundle::Bundle::open(bundle)?.name)
+}
+
+/// Whether `password` opens a bundle. Only the header of the encrypted part is
+/// read: nothing in it is decrypted.
+pub fn check_password<R: Read + Seek>(bundle: R, password: &str) -> Result<(), Error> {
+    let mut clear = bundle::Bundle::open(bundle)?;
+    seal::decrypt_from(clear.sealed()?, password)?;
+    Ok(())
 }
 
 /// Checks the token and the stored OCSP answers on the outside of a bundle.
@@ -417,6 +438,7 @@ pub fn write_upgraded<R: Read + Seek, W: Write>(
     let mut writer = bundle::Writer::new(output)?;
     std::io::copy(&mut clear.sealed()?, writer.sealed())
         .map_err(|e| Error::Io(format!("cannot copy the bundle: {e}")))?;
+    writer.name = clear.name;
     writer.finish(&clear.token, answers)?;
     Ok(())
 }
@@ -553,7 +575,7 @@ mod tests {
             .map(|((name, _), data)| InputFile { name, data })
             .collect();
         let mut bytes = Vec::new();
-        let hash = assemble(&mut input, password, &mut bytes, |hash| {
+        let hash = assemble(&mut input, password, None, &mut bytes, |hash| {
             Ok((b"token".to_vec(), vec![b"answer".to_vec()], hash))
         })
         .unwrap();
@@ -608,6 +630,7 @@ mod tests {
         let result = assemble(
             &mut files,
             "pw",
+            None,
             Vec::new(),
             |_| -> Result<Notarized<()>, Error> { Err(Error::Revoked) },
         );

@@ -69,6 +69,8 @@ fn authorities() -> Authorities {
 #[derive(Serialize)]
 struct Listed {
     name: String,
+    /// Whether the real name is inside, for a password to read.
+    hidden: bool,
     /// When the file last changed, in milliseconds since 1970.
     modified: Option<u128>,
 }
@@ -79,6 +81,13 @@ struct Folder {
     folders: Vec<String>,
     /// Newest first.
     bundles: Vec<Listed>,
+}
+
+impl Folder {
+    /// The names of the plicos, newest first.
+    fn bundles(&self) -> impl Iterator<Item = &str> {
+        self.bundles.iter().map(|listed| listed.name.as_str())
+    }
 }
 
 /// What is directly inside `folder`, which must be in a vault.
@@ -110,6 +119,7 @@ fn contents(folder: &Path) -> Result<Folder, String> {
         })
         .map(|entry| Listed {
             name: entry.file_name().to_string_lossy().into_owned(),
+            hidden: stamp::sealed_name(&entry.path()).is_some(),
             modified: entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
@@ -508,16 +518,19 @@ async fn pick_proof_output(
     window: WebviewWindow,
     access: State<'_, Access>,
     bundle: PathBuf,
+    name: String,
 ) -> Result<Option<PathBuf>, String> {
     let mut dialog = window
         .dialog()
         .file()
         .set_parent(&window)
         .add_filter("Zip", &["zip"]);
-    if let (Some(folder), Some(stem)) = (bundle.parent(), bundle.file_stem()) {
+    if let Some(folder) = bundle.parent() {
+        // The name shown in the window, which is not the file's if it is hidden.
+        let stem = name.strip_suffix(".plico").unwrap_or(&name);
         dialog = dialog
             .set_directory(folder)
-            .set_file_name(format!("{} - proof.zip", stem.to_string_lossy()));
+            .set_file_name(format!("{stem} - proof.zip"));
     }
     let Some(path) = dialog.blocking_save_file() else {
         return Ok(None);
@@ -555,6 +568,8 @@ fn main() {
             pick_folder,
             pick_proof_output,
             stamp::stamp_plico,
+            stamp::reveal_names,
+            stamp::opens_any,
             stamp::keep_password,
             stamp::forget_password,
             set_unsaved

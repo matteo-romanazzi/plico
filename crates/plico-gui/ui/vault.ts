@@ -6,11 +6,17 @@ import { invoke } from "@tauri-apps/api/core";
 import { trustedRoots } from "./browser";
 import { addNote, newDraft, type Draft } from "./draft";
 import { icon, shields } from "./icons";
+import { keepFor, passwordsOf } from "./keys";
 import { confirmDelete, showMenu } from "./menu";
 import { isUnlocked, lock, onSession } from "./session";
 
 type Entry = {
+  /** The file's name. */
   name: string;
+  /** Whether the real name is inside, for a password to read. */
+  hidden?: boolean;
+  /** When the file last changed, as listed. */
+  modified?: number | null;
   detail: string;
   shield: keyof typeof shields;
   status: string;
@@ -58,6 +64,18 @@ const drafts: { draft: Draft; vault: string; folder: string }[] = [];
 export const currentVault = () => current;
 
 const join = (folder: string, name: string) => (folder ? `${folder}/${name}` : name);
+
+/** The real names of hidden plicos read so far, by path. Only in memory. */
+const revealed = new Map<string, string>();
+/** Which passwords have been tried on which hidden plico, as trying is slow. */
+const tried = new Set<string>();
+const pathOf = (vault: Vault, entry: Entry) => `${vault.id}/${join(entry.folder, entry.name)}`;
+/** What to call a plico on screen. Hidden ones are told apart by their ending. */
+const titleOf = (vault: Vault, entry: Entry) =>
+  entry.hidden
+    ? (revealed.get(pathOf(vault, entry)) ??
+      `Hidden name (${entry.name.replace(/\.plico$/i, "")})`)
+    : entry.name;
 
 function exampleVault(name: string, folders: string[], bundles: [string, string, string, "bad"?][]): Vault {
   return {
@@ -122,9 +140,11 @@ function countUnsaved() {
 export function nameTaken(name: string) {
   const wanted = name.toLowerCase();
   const here = drafts.filter((d) => d.vault === current?.id && d.folder === current.here);
-  return [...here.map((d) => d.draft), ...(current?.entries ?? [])].some(
-    (other) => other.name.toLowerCase() === wanted,
-  );
+  const names = [
+    ...here.map((d) => d.draft.name),
+    ...(current?.entries ?? []).map((entry) => titleOf(current!, entry)),
+  ];
+  return names.some((name) => name.toLowerCase() === wanted);
 }
 
 export function addDraft(draft: Draft) {
@@ -143,8 +163,14 @@ export function destination(draft: Draft): string | undefined {
 }
 
 /** Forgets a plico that is now a file, and reads its folder again. */
-export function saved(draft: Draft) {
+export function saved(draft: Draft, file: string) {
+  const folder = destination(draft);
   const at = drafts.findIndex((other) => other.draft === draft);
+  const vault = drafts[at]?.vault;
+  // An unlocked folder shows the name just typed; a locked one does not.
+  if (draft.hidden && folder && vault && isUnlocked(vault)) {
+    revealed.set(`${folder}/${file}`, draft.name);
+  }
   if (at >= 0) drafts.splice(at, 1);
   countUnsaved();
   if (current) void go(current, current.here);
@@ -160,40 +186,91 @@ function subfolders(vault: Vault) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-/** Goes to a folder of a vault, reading it if the vault is a real one. */
-async function go(vault: Vault, folder: string) {
+/** Goes to a folder of a vault, reading it if the vault is a real one. When it
+ * is the folder already on screen being read `again`, what has not changed
+ * stays as it is. */
+async function go(vault: Vault, folder: string, again = false) {
   current = vault;
   vault.here = folder;
   if (vault.real) {
-    vault.entries = [];
+    const known = new Map(again ? vault.entries.map((entry) => [entry.name, entry]) : []);
+    if (!again) vault.entries = [];
     try {
       const found = await invoke<{
         folders: string[];
-        bundles: { name: string; modified: number | null }[];
+        bundles: { name: string; hidden: boolean; modified: number | null }[];
       }>("list_folder", { folder: folder ? `${vault.id}/${folder}` : vault.id });
       if (vault.here !== folder) return;
+      // Forget the subfolders that are no longer there.
+      const prefix = folder ? `${folder}/` : "";
+      for (const path of vault.folders) {
+        const below = path.startsWith(prefix) ? path.slice(prefix.length) : "";
+        if (below && !found.folders.includes(below.split("/")[0])) vault.folders.delete(path);
+      }
       for (const name of found.folders) vault.folders.add(join(folder, name));
-      vault.entries = found.bundles.map(({ name, modified }) => ({
-        name,
+      vault.entries = found.bundles.map(({ name, hidden, modified }) => {
+        const before = known.get(name);
+        if (before && before.modified === modified && before.folder === folder) return before;
+        return {
+          name,
+          hidden,
+          modified,
+          folder,
+          detail: modified ? `File changed ${new Date(modified).toLocaleDateString()}` : "",
+          shield: "unknown",
+          status: "Checking…",
+        };
+      });
+      void revealKnown(vault, folder);
+      void checkAll(
+        vault,
         folder,
-        detail: modified ? `File changed ${new Date(modified).toLocaleDateString()}` : "",
-        shield: "unknown",
-        status: "Checking…",
-      }));
-      void checkAll(vault, folder, vault.entries);
+        vault.entries.filter((entry) => entry.status === "Checking…"),
+      );
     } catch (error) {
+      // The folder itself may be gone: show the one above.
+      if (folder) return go(vault, folder.split("/").slice(0, -1).join("/"));
+      vault.entries = [];
+      vault.folders.clear();
       hooks.report(String(error));
     }
   }
   draw();
 }
 
+/** The real names that a password reads in one folder, as paths and names. */
+async function namesRead(folder: string, number: number) {
+  const found = await invoke<[string, string][]>("reveal_names", { folder, number });
+  return found.map(([file, name]) => [`${folder}/${file}`, name] as const);
+}
+
+/** Reads the hidden names on screen with the passwords the vault already has. */
+async function revealKnown(vault: Vault, folder: string) {
+  for (const number of passwordsOf(vault.id)) {
+    const missing = vault.entries
+      .filter((entry) => entry.hidden && !revealed.has(pathOf(vault, entry)))
+      .map((entry) => `${number} ${pathOf(vault, entry)}`)
+      .filter((attempt) => !tried.has(attempt));
+    if (missing.length === 0) continue;
+    missing.forEach((attempt) => tried.add(attempt));
+    try {
+      const names = await namesRead(folder ? `${vault.id}/${folder}` : vault.id, number);
+      // Locked meanwhile: they are not wanted.
+      if (!passwordsOf(vault.id).includes(number)) return;
+      for (const [path, name] of names) revealed.set(path, name);
+      draw();
+    } catch (error) {
+      hooks.report(String(error));
+    }
+  }
+}
+
 /** Checks the timestamp of each plico listed, which needs no password. That the
  * files inside are the stamped ones is only checked when one is opened. */
 async function checkAll(vault: Vault, folder: string, entries: Entry[]) {
   for (const entry of entries) {
-    // Another folder is on screen by now, or this one was read again.
-    if (vault.entries !== entries && !vault.entries.includes(entry)) return;
+    // Another folder is on screen by now, or this file is no longer listed.
+    if (!vault.entries.includes(entry)) continue;
     try {
       const found = await invoke<{ time: string; problem: string | null }>("check_postmark", {
         plico: `${vault.id}/${join(folder, entry.name)}`,
@@ -265,16 +342,23 @@ function drawVaults() {
       padlock.title = open ? "Unlocked. Click to lock." : "Locked. Click to unlock.";
       padlock.setAttribute("aria-label", `${vault.name}: ${padlock.title}`);
       padlock.append(icon(open ? "lockOpen" : "lockClosed"));
-      padlock.onclick = () => (open ? lock(vault.id) : hooks.askUnlock(vault));
+      padlock.onclick = () => {
+        if (open) lock(vault.id);
+        else if (!vault.real) hooks.askUnlock(vault);
+        else {
+          hooks.show();
+          void go(vault, vault.here);
+          $("show-names").click();
+        }
+      };
       const item = document.createElement("li");
       if (vault === current) item.setAttribute("aria-current", "true");
       item.append(name);
-      // Locking is not done for real folders yet, so they offer none.
-      if (!vault.real) item.append(padlock);
+      item.append(padlock);
       item.oncontextmenu = (event) =>
         showMenu(event, [
-          ...(vault.real
-            ? []
+          ...(vault.real && !open
+            ? [["Unlock", () => padlock.click()] as [string, () => void]]
             : [[open ? "Lock" : "Unlock", () => padlock.click()] as [string, () => void]]),
           [
             "Remove from list",
@@ -332,7 +416,7 @@ function askDelete(vault: Vault, entry: Entry) {
     : "Everything in it is gone for good.";
   const mock =
     vault.real && !entry.draft ? " (Mock-up: the file on your disk is not touched.)" : "";
-  confirmDelete(entry.name, consequence + mock, () => {
+  confirmDelete(titleOf(vault, entry), consequence + mock, () => {
     if (entry.draft) {
       if (entry.draft.password !== undefined) {
         void invoke("forget_password", { number: entry.draft.password });
@@ -352,7 +436,8 @@ function bundleRow(vault: Vault, entry: Entry) {
   shield.innerHTML = shields[entry.shield];
   const name = document.createElement("span");
   name.className = "name";
-  name.textContent = entry.name;
+  const title = titleOf(vault, entry);
+  name.textContent = title;
   const detail = document.createElement("small");
   detail.textContent = `${entry.status} · ${entry.detail}`;
   const text = document.createElement("span");
@@ -363,7 +448,7 @@ function bundleRow(vault: Vault, entry: Entry) {
     entry.draft
       ? hooks.edit(entry.draft)
       : hooks.choose(
-          entry.name,
+          title,
           vault.real,
           entry.shield !== "bad",
           vault.id,
@@ -402,6 +487,7 @@ function draw() {
   // Making folders is only done in the made-up vaults.
   $("new-folder").hidden = !vault || vault.real;
   if (!vault) {
+    $("show-names").hidden = $("lock-folder").hidden = true;
     $("path").replaceChildren();
     $("bundles").replaceChildren();
     $("vault-empty").hidden = false;
@@ -415,7 +501,11 @@ function draw() {
   const found = [
     ...drafts.filter((d) => d.vault === vault.id).map(rowOfDraft),
     ...vault.entries,
-  ].filter((entry) => entry.folder === vault.here && matches(entry.name));
+  ].filter((entry) => entry.folder === vault.here && matches(titleOf(vault, entry)));
+  // Unlocking again is for names that another password reads.
+  const unread = vault.entries.some((e) => e.hidden && !revealed.has(pathOf(vault, e)));
+  $("show-names").hidden = !unread && (!vault.real || open || vault.entries.length === 0);
+  $("lock-folder").hidden = !vault.real || !open;
   $("bundles").replaceChildren(
     ...inside.map((name) => folderRow(vault, name)),
     ...found.map((entry) => bundleRow(vault, entry)),
@@ -469,8 +559,70 @@ export function setUpVaults(given: Hooks) {
     }
   };
 
+  const names = $<HTMLDialogElement>("names-dialog");
+  const password = $<HTMLInputElement>("names-password");
+  $("show-names").onclick = () => {
+    $("names-problem").textContent = "";
+    names.showModal();
+  };
+  $("names-cancel").onclick = () => names.close();
+  names.onclose = () => (password.value = "");
+  $("names-fields").onsubmit = async (event) => {
+    event.preventDefault();
+    const vault = current!;
+    const folder = vault.here ? `${vault.id}/${vault.here}` : vault.id;
+    const go = $<HTMLButtonElement>("names-go");
+    if (!password.value || go.disabled) return;
+    go.disabled = true;
+    $("names-problem").textContent = "Looking…";
+    let number: number | undefined;
+    try {
+      number = await invoke<number>("keep_password", { password: password.value });
+      const found = await namesRead(folder, number);
+      const news = found.some(([path]) => !revealed.has(path));
+      // With no name to check it on, the password is tried on the plicos.
+      const right = news || (!isUnlocked(vault.id) && (await invoke<boolean>("opens_any", { folder, number })));
+      // Closing the dialog meanwhile means it is not wanted.
+      if (!names.open) return;
+      if (!right) {
+        $("names-problem").textContent = isUnlocked(vault.id)
+          ? "That password shows no more names here."
+          : "That password opens none of the newest plicos here.";
+      } else {
+        for (const [path, name] of found) revealed.set(path, name);
+        names.close();
+        keepFor(vault.id, number);
+        number = undefined;
+        draw();
+      }
+    } catch (error) {
+      $("names-problem").textContent = String(error);
+    } finally {
+      // One that was not kept for the folder.
+      if (number !== undefined) void invoke("forget_password", { number });
+      go.disabled = false;
+    }
+  };
+  $("lock-folder").onclick = () => lock(current!.id);
+  onSession(() => {
+    for (const vault of vaults.filter((v) => v.real && !isUnlocked(v.id))) {
+      for (const path of revealed.keys()) {
+        if (path.startsWith(`${vault.id}/`)) revealed.delete(path);
+      }
+      for (const attempt of tried) {
+        if (attempt.includes(` ${vault.id}/`)) tried.delete(attempt);
+      }
+    }
+  });
+
   $("search").oninput = draw;
-  new MutationObserver(draw).observe($("vault"), { attributeFilter: ["hidden"] });
+  // Files can be moved or deleted outside Plico, so the folder is read again on
+  // coming back to it, or to the window.
+  const reread = () => {
+    if (current && !$("vault").hidden) void go(current, current.here, true);
+  };
+  window.addEventListener("focus", reread);
+  new MutationObserver(reread).observe($("vault"), { attributeFilter: ["hidden"] });
   onSession(draw);
   $("gate-unlock").onclick = () => hooks.askUnlock(current!);
   $("gate-browse").onclick = () => {

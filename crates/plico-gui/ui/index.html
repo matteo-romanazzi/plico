@@ -35,6 +35,8 @@
         <header class="bar" id="vault-bar">
           <button id="new-plico" class="primary" data-icon="add">New plico</button>
           <button id="new-folder" data-icon="folderAdd">New folder</button>
+          <button id="show-names" data-icon="lockOpen" hidden>Unlock folder…</button>
+          <button id="lock-folder" data-icon="lockClosed" hidden>Lock</button>
           <span class="space"></span>
           <input type="search" id="search" placeholder="Search by name" aria-label="Search by name" />
         </header>
@@ -181,10 +183,33 @@
       </form>
     </dialog>
 
+    <dialog id="names-dialog">
+      <form id="names-fields" autocomplete="off">
+        <h2>Unlock folder</h2>
+        <p class="small">
+          Shows hidden names, and opens plicos with this password without asking again,
+          until you lock the folder or leave Plico unused for 5 minutes. Nothing inside
+          is decrypted until you open it.
+        </p>
+        <label>Password <input type="password" id="names-password" autocomplete="off" /></label>
+        <p class="small" id="names-problem" role="alert"></p>
+        <p class="row end">
+          <button type="button" id="names-cancel">Cancel</button>
+          <button class="primary" id="names-go">Unlock</button>
+        </p>
+      </form>
+    </dialog>
+
     <dialog id="new-dialog">
       <form id="new-fields" autocomplete="off">
         <h2>New plico</h2>
         <label>Name <input type="text" id="new-name" /></label>
+        <label class="check" id="new-hide">
+          <input type="checkbox" id="new-hidden" /> Hide the name
+        </label>
+        <p class="small" id="new-hide-note">
+          The file gets a random-looking name. Only the password shows the real one.
+        </p>
         <div id="new-secret">
           <label>Password <input type="password" id="new-password" autocomplete="off" /></label>
           <label>Repeat password <input type="password" id="new-repeat" autocomplete="off" /></label>

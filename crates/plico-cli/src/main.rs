@@ -282,6 +282,7 @@ fn stamp_config(options: &Options) -> Result<StampConfig, Box<dyn Error>> {
         tsa_url: options.tsa.clone().ok_or("--tsa is required")?,
         trust: trust(options.ca.as_deref())?,
         ocsp: !options.no_ocsp,
+        sealed_name: None,
     })
 }
 

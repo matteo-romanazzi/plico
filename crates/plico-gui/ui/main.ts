@@ -1,6 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { forgetOpened, setTrustedRoots, showBundle, showProof, showVerify } from "./browser";
+import {
+  forgetOpened,
+  openedLocked,
+  setTrustedRoots,
+  showBundle,
+  showProof,
+  showVerify,
+} from "./browser";
 import {
   addFiles,
   drop,
@@ -90,10 +97,18 @@ $("unlock-fields").onsubmit = (event) => {
  * a real folder holds files that each have their own password. */
 const vaultOpen = () => !!currentVault()?.real || isUnlocked(currentVault()?.id ?? "");
 
+const closeDialogs = () =>
+  document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((d) => d.close());
+
 onSession(() => {
   // Nothing of a locked vault stays on screen.
+  if (screen === "open" && openedLocked()) {
+    closeDialogs();
+    showVerify();
+    return show("vault");
+  }
   if (screen !== "draft" || vaultOpen()) return;
-  document.querySelectorAll<HTMLDialogElement>("dialog[open]").forEach((d) => d.close());
+  closeDialogs();
   show("vault");
 });
 
@@ -120,6 +135,9 @@ function askNew() {
   const typed = !!currentVault()!.real || !vaultOpen();
   $("new-secret").hidden = !typed;
   $("new-known").hidden = typed;
+  // Only a file on disk has a name to hide.
+  $("new-hide").hidden = $("new-hide-note").hidden = !currentVault()!.real;
+  $<HTMLInputElement>("new-hidden").checked = false;
   newDialog.showModal();
 }
 $("new-plico").onclick = askNew;
@@ -136,17 +154,21 @@ $("new-fields").onsubmit = async (event) => {
   const value = (id: string) => $<HTMLInputElement>(id).value;
   const name = value("new-name").trim();
   const real = currentVault()!.real;
+  const hidden = real && $<HTMLInputElement>("new-hidden").checked;
   const typed = real || !vaultOpen();
   if (/[\\/:]/.test(name)) {
     $("new-problem").textContent = "Give it a name without / \\ or :";
   } else if (!name || (typed && !value("new-password"))) {
     $("new-problem").textContent = typed ? "Give it a name and a password." : "Give it a name.";
+  } else if (hidden && new TextEncoder().encode(name).length > 255) {
+    $("new-problem").textContent = "That name is too long to hide.";
   } else if (nameTaken(`${name}.plico`)) {
     $("new-problem").textContent = "There is already a plico with that name here.";
   } else if (typed && value("new-password") !== value("new-repeat")) {
     $("new-problem").textContent = "The passwords are not the same.";
   } else {
     const made = newDraft(`${name}.plico`);
+    made.hidden = hidden;
     addFiles(made, waiting);
     if (real) {
       making = true;
@@ -209,9 +231,10 @@ async function stamp(made: Draft, folder: string) {
           : { name: `${item.name}.pdf`, pdf: await notePdf(item.name, item.editor.getJSON()) },
       );
     }
-    const time = await invoke<string>("stamp_plico", {
+    const { time, file } = await invoke<{ time: string; file: string }>("stamp_plico", {
       folder,
       name: made.name,
+      hidden: !!made.hidden,
       items,
       number: made.password,
       tsa: value("tsa"),
@@ -221,7 +244,7 @@ async function stamp(made: Draft, folder: string) {
     stampDialog.close();
     draft = undefined;
     show("vault");
-    saved(made);
+    saved(made, file);
     notice(`${made.name} is stamped and saved. Date: ${time}.`);
   } catch (error) {
     problem(error instanceof Error ? error.message : String(error));

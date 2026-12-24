@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import * as pdfjs from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { icon, shields, type IconName } from "./icons";
+import { passwordsOf } from "./keys";
 import { isUnlocked, onSession, unlock } from "./session";
 import { files, verdicts, type SampleFile } from "./sample";
 
@@ -29,19 +30,26 @@ export function setTrustedRoots(path: string | null) {
   roots = path;
   // The verdict depends on them.
   if ($("open").hidden) return;
-  if (file) void showPlico(file, !!$("verify-another").hidden);
+  if (file) void showPlico(file, folderOf, $("bundle-name").textContent!);
   else if (proof) void showProof(proof);
 }
 /** The proof on screen, or the plico once its files are checked. */
 let proof: string | undefined;
 /** Stands for the plico's password, which is held outside the page. */
 let held: number | undefined;
+/** The folder the plico on screen was opened from, if it was. */
+let folderOf: string | undefined;
+/** Whether `held` belongs to that folder, and so is not forgotten with this. */
+let borrowed = false;
+/** Whether what is on screen was opened with the password of a folder that has
+ * locked since. */
+export const openedLocked = () => borrowed && !isUnlocked(folderOf!);
 
 /** Forgets the password of the plico that was on screen. */
 export function forgetOpened() {
-  if (held === undefined) return;
-  void invoke("forget_password", { number: held });
+  if (held !== undefined && !borrowed) void invoke("forget_password", { number: held });
   held = undefined;
+  borrowed = false;
 }
 /** Counts what has been opened, so that a slow check is not shown late. */
 let opening = 0;
@@ -175,7 +183,7 @@ function setUnlocked(value: boolean) {
 
 /** Shows a plico, or else one of the made-up bundles. */
 export function showBundle(name: string, real: boolean, good = true, vault?: string, path?: string) {
-  if (real && path) return void showPlico(path, vault !== undefined);
+  if (real && path) return void showPlico(path, vault, name);
   forgetOpened();
   opening++;
   proof = undefined;
@@ -349,9 +357,12 @@ export async function showProof(path: string) {
 }
 
 /** Opens a plico: its date at once, its files once the password is typed. */
-export async function showPlico(path: string, fromVault: boolean) {
+export async function showPlico(path: string, folder?: string, name?: string) {
   const current = prepare(path);
-  $("verify-another").hidden = fromVault;
+  folderOf = folder;
+  // A hidden name that was read is not the file's.
+  if (name) $("bundle-name").textContent = name;
+  $("verify-another").hidden = folder !== undefined;
   file = path;
   $<HTMLInputElement>("open-password").value = "";
   $("unlock-hint").textContent = "";
@@ -367,10 +378,34 @@ export async function showPlico(path: string, fromVault: boolean) {
     $("match").hidden = false;
     $("match").textContent = "Type the password to check that the files inside are the ones stamped.";
     $("details").replaceChildren(element("pre", found.report));
+    // A password the folder already has is tried before asking.
+    for (const number of folder ? passwordsOf(folder) : []) {
+      $("match").textContent = "Checking the files…";
+      try {
+        const checked = await invoke<Proof>("check_proof", { proof: path, roots, number });
+        if (current !== opening || !passwordsOf(folder!).includes(number)) return;
+        held = number;
+        borrowed = true;
+        $("share").hidden = false;
+        return showChecked(path, checked);
+      } catch {
+        if (current !== opening) return;
+      }
+    }
+    $("match").textContent = "Type the password to check that the files inside are the ones stamped.";
     $("locked").hidden = false;
   } catch (error) {
     if (current === opening) verdictIs("bad", `Do not rely on this: ${error}`);
   }
+}
+
+/** Puts the real name of a hidden plico, just opened, above it. */
+async function showName(path: string, number: number, current: number) {
+  if (!$("bundle-name").textContent!.startsWith("Hidden name (")) return;
+  const [, folder, file] = path.match(/^(.*)[\\/]([^\\/]*)$/)!;
+  const names = await invoke<[string, string][]>("reveal_names", { folder, number });
+  const found = names.find(([name]) => name === file);
+  if (found && current === opening) $("bundle-name").textContent = found[1];
 }
 
 /** Checks the files of the plico on screen with the password typed. */
@@ -386,11 +421,13 @@ async function openPlico(path: string, password: string) {
   try {
     const checked = await invoke<Proof>("check_proof", { proof: path, roots, number });
     if (current !== opening) return void invoke("forget_password", { number });
+    // Typed for this one plico: it does not unlock the folder.
     held = number;
     $<HTMLInputElement>("open-password").value = "";
     $("locked").hidden = true;
     $("share").hidden = false;
     showChecked(path, checked);
+    if (folderOf) await showName(path, number, current);
   } catch (error) {
     void invoke("forget_password", { number });
     if (current === opening) hint(String(error));
@@ -457,7 +494,8 @@ $("share-fields").onsubmit = async (event) => {
   const password = $<HTMLInputElement>("share-password").value;
   const bundle = file;
   if (!bundle || !password) return status("Type the plico's password.");
-  const output = await invoke<string | null>("pick_proof_output", { bundle });
+  const name = $("bundle-name").textContent!;
+  const output = await invoke<string | null>("pick_proof_output", { bundle, name });
   if (!output) return;
   const buttons = [$<HTMLButtonElement>("share-save"), $<HTMLButtonElement>("share-cancel")];
   sharing = true;

@@ -1,5 +1,5 @@
-// Which vaults are unlocked. A mock-up: no password is kept at all. The real
-// ones belong on the Rust side, where they can be wiped on locking.
+// Which folders are unlocked. The passwords of real ones are in `keys.ts`; the
+// made-up ones keep none.
 
 const IDLE_MINUTES = 5;
 
@@ -24,7 +24,7 @@ function wait() {
     changed();
   }, IDLE_MINUTES * 60_000);
 }
-for (const event of ["pointerdown", "keydown"]) document.addEventListener(event, wait);
+for (const event of ["pointerdown", "keydown", "wheel"]) document.addEventListener(event, wait);
 
 export function unlock(vault: string) {
   open.add(vault);
