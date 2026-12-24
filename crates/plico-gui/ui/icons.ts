@@ -30,6 +30,7 @@ import lockClosed from "@fluentui/svg-icons/icons/lock_closed_20_regular.svg?raw
 import rename from "@fluentui/svg-icons/icons/rename_20_regular.svg?raw";
 import remove from "@fluentui/svg-icons/icons/delete_20_regular.svg?raw";
 import eyeOff from "@fluentui/svg-icons/icons/eye_off_20_regular.svg?raw";
+import copy from "@fluentui/svg-icons/icons/copy_20_regular.svg?raw";
 import dismiss from "@fluentui/svg-icons/icons/dismiss_20_regular.svg?raw";
 
 const icons = {
@@ -64,6 +65,7 @@ const icons = {
   remove,
   eyeOff,
   dismiss,
+  copy,
 };
 export type IconName = keyof typeof icons;
 

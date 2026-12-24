@@ -121,16 +121,42 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, Error> {
     Ok(target)
 }
 
-/// Moves a file, or a folder with all that is in it, to the Recycle Bin. What
-/// cannot go there stays where it is: nothing is deleted for good.
-#[cfg(feature = "recycle")]
-pub fn recycle(path: &Path) -> Result<(), Error> {
-    trash::delete(path).map_err(|e| {
-        Error::Io(format!(
-            "cannot move {} to the Recycle Bin: {e}",
-            path.display()
-        ))
-    })
+/// Whether there is a `.plico` file anywhere in `folder`. Links are not
+/// followed.
+pub fn holds_bundles(folder: &Path) -> Result<bool, Error> {
+    let failed = |e: std::io::Error| Error::Io(format!("cannot read {}: {e}", folder.display()));
+    for entry in std::fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let path = entry.path();
+        let found = if entry.file_type().map_err(failed)?.is_dir() {
+            holds_bundles(&path)?
+        } else {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("plico"))
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Deletes a file, or a folder with all that is in it, for good. A folder with
+/// a bundle anywhere in it is refused: each is deleted on its own. A link is
+/// removed without touching what it points to.
+pub fn delete(path: &Path) -> Result<(), Error> {
+    let failed = |e: std::io::Error| Error::Io(format!("cannot delete {}: {e}", path.display()));
+    if std::fs::symlink_metadata(path).map_err(failed)?.is_dir() {
+        if holds_bundles(path)? {
+            return Err(Error::Io(format!(
+                "{} still holds plicos: delete them one by one first",
+                path.display()
+            )));
+        }
+        std::fs::remove_dir_all(path).map_err(failed)
+    } else {
+        std::fs::remove_file(path).map_err(failed)
+    }
 }
 
 /// The path of a stored name inside `folder`. Names come from the bundle, so
@@ -316,6 +342,22 @@ mod tests {
         let renamed = rename(&folder.join("a"), "A").unwrap();
         assert_eq!(std::fs::read(renamed).unwrap(), b"a");
         assert!(rename(&folder, "Home").unwrap().join("b").exists());
+    }
+
+    #[test]
+    fn deletes_a_file_or_a_folder_with_what_is_in_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = create_folder(directory.path(), "Flat").unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        std::fs::write(folder.join("b"), b"b").unwrap();
+        delete(&folder.join("a")).unwrap();
+        assert!(folder.join("b").exists());
+        let inner = create_folder(&folder, "Inner").unwrap();
+        std::fs::write(inner.join("c.PLICO"), b"c").unwrap();
+        assert!(delete(&folder).is_err() && folder.join("b").exists());
+        delete(&inner.join("c.PLICO")).unwrap();
+        delete(&folder).unwrap();
+        assert!(!folder.exists() && delete(&folder).is_err());
     }
 
     #[test]

@@ -12,7 +12,7 @@ The first version.
 - A desktop window (work in progress): make, stamp and open a plico, preview and
   extract its files, and share or check a proof. A plico is only saved once you
   stamp it.
-- In the window: new folders, renaming, deleting to the Recycle Bin, and
+- In the window: new folders, renaming, permanent deleting, and
   showing a plico or folder in Explorer.
 - In the window, a plico's file name can be hidden, when making it or later, so
   that only its password shows it.

@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::atomic::Ordering;
 
 use tauri::State;
+use zeroize::Zeroizing;
 
 use crate::access::Access;
 use crate::stamp::{Passwords, sealed_names};
@@ -91,11 +92,49 @@ pub async fn hide_name(
     result
 }
 
-/// Moves a plico, or a folder and all in it, to the Recycle Bin.
+/// Deletes a plico for good, if the password is its own.
 #[tauri::command]
-pub async fn delete_entry(access: State<'_, Access>, path: PathBuf) -> Result<(), String> {
+pub async fn delete_plico(
+    access: State<'_, Access>,
+    path: PathBuf,
+    password: String,
+) -> Result<(), String> {
+    let password = Zeroizing::new(password);
     access.changeable(&path)?;
-    background(move || plico_core::recycle(&path).map_err(|e| e.to_string())).await
+    background(move || {
+        if !path.is_file() {
+            return Err("There is no such plico.".into());
+        }
+        // Closed before the file is deleted.
+        plico_core::check_password(reader(&path)?, &password).map_err(|e| e.to_string())?;
+        plico_core::delete(&path).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+/// Whether a folder holds plicos, and so cannot be deleted.
+#[tauri::command]
+pub async fn holds_plicos(access: State<'_, Access>, path: PathBuf) -> Result<bool, String> {
+    access.changeable(&path)?;
+    background(move || plico_core::holds_bundles(&path).map_err(|e| e.to_string())).await
+}
+
+/// Deletes a folder and all in it for good. `name` is the folder's, typed by
+/// the user to say they mean it.
+#[tauri::command]
+pub async fn delete_folder(
+    access: State<'_, Access>,
+    path: PathBuf,
+    name: String,
+) -> Result<(), String> {
+    access.changeable(&path)?;
+    background(move || {
+        if !path.is_dir() || path.file_name() != Some(name.as_ref()) {
+            return Err("That is not the folder's name.".into());
+        }
+        plico_core::delete(&path).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Opens the file manager with `path` picked out.

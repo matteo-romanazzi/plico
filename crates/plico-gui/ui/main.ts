@@ -19,7 +19,7 @@ import {
   type Draft,
 } from "./draft";
 import { decorate } from "./icons";
-import { isUnlocked, onSession, unlock } from "./session";
+import { isUnlocked, onSession, secondsLeft, unlock } from "./session";
 import { notePdf } from "./note-pdf";
 import { addDraft, currentVault, destination, nameTaken, saved, setUpVaults } from "./vault";
 
@@ -46,6 +46,19 @@ function notice(text: string) {
   $("notice").textContent = text;
   $("notice").hidden = !text;
 }
+
+$("notice").onclick = () => notice("");
+
+/** Shows how long until the unlocked folders lock. */
+function countDown() {
+  const left = secondsLeft();
+  $("countdown").textContent =
+    left === undefined
+      ? ""
+      : `Locks in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+}
+setInterval(countDown, 500);
+onSession(countDown);
 
 /** Empties password fields. */
 function forget(...ids: string[]) {

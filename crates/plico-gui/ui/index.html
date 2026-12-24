@@ -18,7 +18,7 @@
     </nav>
 
     <main>
-      <p id="notice" role="status" hidden></p>
+      <p id="notice" role="status" title="Dismiss" hidden></p>
 
       <section id="vault">
         <div id="gate" class="pane" hidden>
@@ -111,7 +111,7 @@
           <div id="locked" class="pane">
             <form id="unlock">
               <label>Password <input type="password" id="open-password" autocomplete="off" /></label>
-              <p class="row"><button class="primary">Unlock</button> <span class="small" id="unlock-hint">Any password works here.</span></p>
+              <p class="row"><button class="primary" data-icon="lockOpen">Unlock</button> <span class="small" id="unlock-hint">Any password works here.</span></p>
             </form>
           </div>
           <div id="contents" hidden>
@@ -122,7 +122,7 @@
       </section>
 
       <footer>
-        <span></span>
+        <span id="countdown" title="Any click, key or scroll starts the time again."></span>
         <button id="ask-stamp" class="primary" data-icon="lockClosed">Stamp…</button>
       </footer>
     </main>
@@ -130,12 +130,23 @@
     <div id="menu" role="menu" hidden></div>
 
     <dialog id="delete-dialog">
-      <h2 id="delete-title"></h2>
-      <p id="delete-consequence"></p>
-      <p class="row end">
-        <button type="button" id="delete-no">Cancel</button>
-        <button type="button" id="delete-yes" class="danger" data-icon="remove">Delete</button>
-      </p>
+      <form id="delete-fields" autocomplete="off">
+        <h2 id="delete-title"></h2>
+        <div class="caution danger-note" id="delete-warning" role="alert">
+          <strong>This cannot be undone.</strong>
+          It does not go to the Recycle Bin, and Plico cannot bring it back.
+        </div>
+        <p id="delete-consequence"></p>
+        <button type="button" id="delete-copy" title="Copy" hidden></button>
+        <label id="delete-proof"><span id="delete-label"></span>
+          <input type="password" id="delete-typed" autocomplete="off" />
+        </label>
+        <p class="small" id="delete-problem" role="alert"></p>
+        <p class="row end">
+          <button type="button" id="delete-no">Cancel</button>
+          <button class="danger" id="delete-yes" data-icon="remove">Delete</button>
+        </p>
+      </form>
     </dialog>
 
     <dialog id="folder-dialog">
@@ -146,7 +157,7 @@
         <p class="row end">
           <span class="small" id="folder-problem" role="alert"></span>
           <button type="button" id="folder-cancel">Cancel</button>
-          <button class="primary">Create</button>
+          <button class="primary" data-icon="folderAdd">Create</button>
         </p>
       </form>
     </dialog>
@@ -183,7 +194,7 @@
         <p class="small" id="share-status" role="status"></p>
         <p class="row end">
           <button type="button" id="share-cancel">Cancel</button>
-          <button class="primary" id="share-save">Choose where to save…</button>
+          <button class="primary" id="share-save" data-icon="share">Choose where to save…</button>
         </p>
       </form>
     </dialog>
@@ -239,7 +250,7 @@
         <p class="row end">
           <span class="small" id="new-problem" role="alert"></span>
           <button type="button" id="new-cancel">Cancel</button>
-          <button class="primary">Create</button>
+          <button class="primary" data-icon="add">Create</button>
         </p>
       </form>
     </dialog>

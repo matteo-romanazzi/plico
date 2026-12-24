@@ -53,9 +53,8 @@ pub use ops::{
 pub use package::{FileInfo, InputFile};
 pub use proof::{extract_proof, read_file, read_proof_file, share_proof, verify_proof};
 pub use providers::{PROVIDERS, PROVIDERS_CHECKED, Provider};
-#[cfg(feature = "recycle")]
-pub use storage::recycle;
 pub use storage::{
-    create_folder, ensure_absent, rename, replace, replace_with, save_new, write_new,
+    create_folder, delete, ensure_absent, holds_bundles, rename, replace, replace_with, save_new,
+    write_new,
 };
 pub use trust::Trust;

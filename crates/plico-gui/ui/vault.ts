@@ -70,6 +70,7 @@ const revealed = new Map<string, string>();
 /** Which passwords have been tried on which hidden plico, as trying is slow. */
 const tried = new Set<string>();
 const pathOf = (vault: Vault, entry: Entry) => `${vault.id}/${join(entry.folder, entry.name)}`;
+const short = (title: string) => title.replace(/\.plico$/i, "");
 /** What to call a plico on screen. Hidden ones are told apart by their ending. */
 const titleOf = (vault: Vault, entry: Entry) =>
   entry.hidden
@@ -410,7 +411,7 @@ function folderRow(vault: Vault, name: string) {
     ? ([
         ["Show in Explorer", () => show(path)],
         ["Rename", () => keepsDrafts(vault, name) || askRename(vault, name, path)],
-        ["Delete", () => keepsDrafts(vault, name) || askDeleteFolder(vault, name, path)],
+        ["Delete", () => keepsDrafts(vault, name) || void askDeleteFolder(vault, name, path)],
       ] as [string, () => void][])
     : [];
   row.oncontextmenu = (event) => showMenu(event, [["Open", () => row.click()], ...change]);
@@ -438,20 +439,24 @@ function keepsDrafts(vault: Vault, name: string) {
   return kept;
 }
 
-async function recycle(vault: Vault, path: string) {
+async function askDeleteFolder(vault: Vault, name: string, path: string) {
   try {
-    await invoke("delete_entry", { path });
+    if (await invoke<boolean>("holds_plicos", { path })) {
+      return hooks.report(`“${name}” still has plicos in it. Delete them one by one first.`);
+    }
   } catch (error) {
-    hooks.report(String(error));
+    return hooks.report(String(error));
   }
-  void go(vault, vault.here, true);
-}
-
-function askDeleteFolder(vault: Vault, name: string, path: string) {
   confirmDelete(
     name,
-    "The folder and everything in it, including other files, goes to the Recycle Bin.",
-    () => void recycle(vault, path),
+    "The folder and every file in it goes.",
+    () => void go(vault, vault.here, true),
+    {
+      label: "Type or paste the folder's name to delete it",
+      secret: false,
+      copy: name,
+      run: (typed) => invoke("delete_folder", { path, name: typed }),
+    },
   );
 }
 
@@ -475,7 +480,7 @@ let renaming: { vault: Vault; path: string; entry?: Entry; hide?: boolean } | un
 /** Sets the rename dialog up for renaming, or else for hiding a name. */
 function heading(title: string, hiding: boolean) {
   $("rename-title").textContent = title;
-  $("rename-go").textContent = hiding ? "Hide" : "Rename";
+  $("rename-go").replaceChildren(icon(hiding ? "eyeOff" : "rename"), hiding ? "Hide" : "Rename");
   $("hide-about").hidden = !hiding;
   $("rename-new").hidden = hiding;
 }
@@ -484,7 +489,7 @@ function heading(title: string, hiding: boolean) {
 async function askHide(vault: Vault, entry: Entry) {
   const path = pathOf(vault, entry);
   renaming = { vault, path, entry, hide: true };
-  heading(`Hide the name of “${entry.name}”`, true);
+  heading(`Hide the name of “${short(entry.name)}”`, true);
   $<HTMLInputElement>("rename-name").value = entry.name;
   $<HTMLInputElement>("rename-password").value = "";
   $("rename-problem").textContent = "";
@@ -533,17 +538,25 @@ async function rename(vault: Vault, path: string, entry: Entry | undefined, name
   if (revealed.has(path)) revealed.set(path, `${name}.plico`);
 }
 
-/** Deletes a plico: a saved one goes to the Recycle Bin. */
+/** Deletes a plico: a saved one for good. */
 function askDelete(vault: Vault, entry: Entry) {
   const saved = vault.real && !entry.draft;
   const stamped = entry.draft ? entry.draft.stamped : true;
   const consequence = saved
-    ? "It goes to the Recycle Bin. Without it, a new stamp can only prove a later date."
+    ? "Its proof of date goes with it, and a new stamp can only prove a later date."
     : stamped
       ? "Its proof of date goes with it, and a new stamp can only prove a later date."
       : "Everything in it is gone for good.";
-  confirmDelete(titleOf(vault, entry), consequence, () => {
-    if (saved) return void recycle(vault, pathOf(vault, entry));
+  const proof = saved
+    ? {
+        label: "Type this plico's password to delete it",
+        secret: true,
+        run: (password: string) =>
+          invoke("delete_plico", { path: pathOf(vault, entry), password }),
+      }
+    : undefined;
+  confirmDelete(short(titleOf(vault, entry)), consequence, () => {
+    if (saved) return void go(vault, vault.here, true);
     if (entry.draft) {
       if (entry.draft.password !== undefined) {
         void invoke("forget_password", { number: entry.draft.password });
@@ -554,7 +567,7 @@ function askDelete(vault: Vault, entry: Entry) {
       vault.entries = vault.entries.filter((other) => other !== entry);
     }
     draw();
-  });
+  }, proof);
 }
 
 function bundleRow(vault: Vault, entry: Entry) {
@@ -564,7 +577,7 @@ function bundleRow(vault: Vault, entry: Entry) {
   const name = document.createElement("span");
   name.className = "name";
   const title = titleOf(vault, entry);
-  name.textContent = title;
+  name.textContent = short(title);
   const detail = document.createElement("small");
   detail.textContent = `${entry.status} · ${entry.detail}`;
   const text = document.createElement("span");
