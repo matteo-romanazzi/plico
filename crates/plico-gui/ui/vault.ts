@@ -348,8 +348,11 @@ function drawVaults() {
         else if (!vault.real) hooks.askUnlock(vault);
         else {
           hooks.show();
-          void go(vault, vault.here);
-          $("show-names").click();
+          // Ask only once the folder is read and has something to unlock.
+          void go(vault, vault.here).then(() => {
+            if (!$("show-names").hidden) $("show-names").click();
+            else hooks.report("There are no plicos in this folder to unlock.");
+          });
         }
       };
       const item = document.createElement("li");

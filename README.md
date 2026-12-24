@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="" width="128"></p>
+
 # Plico
 
 > **plico** (*Italian, noun*)
