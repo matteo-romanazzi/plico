@@ -67,6 +67,7 @@ read what it makes, and Rust lets other languages reuse how it makes it.
 
 ```text
 container.asics.age   package.zip and the token, as an ASiC-S zip encrypted with age
+name.enc              the plico's name, encrypted, only if the name is hidden
 ocsp-0.der, ...       signed "certificate is good" answers, one per certificate, in the clear
 timestamp.tst         the RFC 3161 token, in the clear
 ```
@@ -97,12 +98,20 @@ If the authority's certificate chain needs intermediates, add
 
 | Layer | Standard |
 |---|---|
-| Bundle | plain zip, in this order: `container.asics.age`, `ocsp-0.der` to `ocsp-N.der` (optional, at most 8), `timestamp.tst` |
+| Bundle | plain zip, in this order: `container.asics.age`, `name.enc` (optional), `ocsp-0.der` to `ocsp-N.der` (optional, at most 8), `timestamp.tst` |
 | Revocation | OCSP responses (RFC 6960) for the certificates below the root |
 | Encryption | age, passphrase recipient (scrypt, ChaCha20-Poly1305) |
 | Container | ASiC-S zip: `mimetype`, `package.zip`, `META-INF/timestamp.tst` |
 | Package | zip: `data/<each file>`, `timestamp-salt.txt` (32 random bytes, in hex) |
 | Timestamp | RFC 3161 token, stored byte for byte as received |
+
+A plico can be saved under a random file name, with its real name inside as
+`name.enc`: a version byte (1), a 10-byte salt, a 12-byte nonce, then the name,
+padded with zero bytes to a multiple of 32 and encrypted with
+ChaCha20-Poly1305. The key is scrypt (N = 2^18, r = 8, p = 1) of the password,
+with `plico hidden name v1` and the salt as scrypt's salt. Plicos in one folder
+with the same password share a salt, so that they unlock together. The stamp
+does not cover the name, and a proof does not carry it.
 
 ## Signature checking
 
@@ -203,7 +212,8 @@ of these with the certificates you give.
 - **Archiving:** keeping files, with proof of when they existed, for the long
   term.
 - **Every platform:** all features live in one Rust library (`plico-core`), so a
-  command line, a GUI or a mobile app can behave the same. Today there is the
-  command line (`plico-cli`).
+  command line, a GUI or a mobile app can behave the same. Today there are the
+  command line (`plico-cli`) and a desktop window (`plico-desktop`, work in
+  progress).
 - **Quick checks** that don't depend on file size. `check` does this for the
   postmark; showing that the sealed file matches it still takes `verify`.

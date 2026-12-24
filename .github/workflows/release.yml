@@ -125,11 +125,12 @@ jobs:
           mkdir dist
           exe=""
           [ -f "target/$TARGET/release/plico.exe" ] && exe=".exe"
-          # package <download name> <built binary> <name in the archive>
+          # package <download name> <built binary> <name in the archive> <crate>
           package() {
             name="$1-$TAG-${{ matrix.name }}"
             mkdir "$name"
             cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
+            python3 scripts/notices.py "$4" "$TARGET" "$name/THIRD-PARTY-LICENSES.txt"
             cp "target/$TARGET/release/$2$exe" "$name/$3$exe"
             if [ -n "$exe" ]; then
               7z a -tzip "$name.zip" "$name" > /dev/null
@@ -141,8 +142,8 @@ jobs:
             sha256sum "$archive" > "$archive.sha256"
             mv "$archive" "$archive.sha256" dist/
           }
-          package plico-cli plico plico
-          package plico-desktop plico-gui plico-desktop
+          package plico-cli plico plico plico-cli
+          package plico-desktop plico-gui plico-desktop plico-gui
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -190,7 +191,8 @@ jobs:
 
           - **`plico-desktop`**: the window. Start it like any other program. It
             is new and still unfinished.
-          - **`plico-cli`**: the command line. Run `plico --help` in a terminal.
+          - **`plico-cli`**: the command line. In a terminal, inside the extracted
+            folder, run `.\plico.exe --help` (Windows) or `./plico --help` (Linux).
 
           Pick your system:
 

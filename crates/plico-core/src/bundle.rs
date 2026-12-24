@@ -1,6 +1,7 @@
-//! The outer zip: the encrypted ASiC-S, any OCSP responses about the
-//! certificates behind the token, and a plaintext copy of the token. The token
-//! and the responses can be checked without the password.
+//! The outer zip: the encrypted ASiC-S, the bundle's own name if it is hidden
+//! (`names.rs`), any OCSP responses about the certificates behind the token, and
+//! a plaintext copy of the token. The token and the responses can be checked
+//! without the password.
 //!
 //! The token comes last, because it is only known once the encrypted part has
 //! been written. The index at the end of a zip lets a reader find any entry
@@ -23,6 +24,8 @@ const SEALED_PATH: &str = "container.asics.age";
 const TOKEN_PATH: &str = "timestamp.tst";
 const MAX_TOKEN: u64 = 128 * 1024;
 const MAX_OCSP: u64 = 256 * 1024;
+const NAME_PATH: &str = "name.enc";
+const MAX_NAME: u64 = 512;
 /// More than the longest chain `webpki` accepts.
 pub const MAX_ANSWERS: usize = 8;
 
@@ -36,13 +39,15 @@ fn ocsp_path(index: usize) -> String {
 /// then call [`Writer::finish`].
 pub struct Writer<W: Write> {
     zip: ZipWriter<StreamWriter<W>>,
+    /// The sealed name to keep, if the bundle's name is hidden.
+    pub name: Option<Vec<u8>>,
 }
 
 impl<W: Write> Writer<W> {
     pub fn new(output: W) -> Result<Self, Error> {
         let mut zip = ZipWriter::new_stream(output);
         zip.start_file(SEALED_PATH, large()).map_err(write_error)?;
-        Ok(Self { zip })
+        Ok(Self { zip, name: None })
     }
 
     /// Where the encrypted container goes.
@@ -50,7 +55,8 @@ impl<W: Write> Writer<W> {
         &mut self.zip
     }
 
-    /// Adds the OCSP responses and the token, and ends the bundle.
+    /// Adds the sealed name, the OCSP responses and the token, and ends the
+    /// bundle.
     pub fn finish(mut self, token: &[u8], ocsp: &[Vec<u8>]) -> Result<W, Error> {
         if ocsp.len() > MAX_ANSWERS {
             return Err(Error::Container("too many revocation answers"));
@@ -59,7 +65,12 @@ impl<W: Write> Writer<W> {
             .iter()
             .enumerate()
             .map(|(index, answer)| (ocsp_path(index), answer.as_slice()));
-        let entries = answers.chain([(TOKEN_PATH.to_owned(), token)]);
+        let name = self.name.as_deref();
+        let entries = name
+            .map(|sealed| (NAME_PATH.to_owned(), sealed))
+            .into_iter()
+            .chain(answers)
+            .chain([(TOKEN_PATH.to_owned(), token)]);
         for (path, bytes) in entries {
             self.zip.start_file(path, small()).map_err(write_error)?;
             self.zip.write_all(bytes).map_err(write_error)?;
@@ -73,6 +84,8 @@ pub struct Bundle<R: Read + Seek> {
     archive: ZipArchive<R>,
     pub token: Vec<u8>,
     pub ocsp: Vec<Vec<u8>>,
+    /// The sealed name, if the bundle's name is hidden.
+    pub name: Option<Vec<u8>>,
 }
 
 impl<R: Read + Seek> Bundle<R> {
@@ -82,7 +95,7 @@ impl<R: Read + Seek> Bundle<R> {
         let mut archive = ZipArchive::new(input)
             .map_err(|_| Error::Container("not a Plico bundle (zip expected)"))?;
         let count = archive.len();
-        if !(2..=2 + MAX_ANSWERS).contains(&count) {
+        if !(2..=3 + MAX_ANSWERS).contains(&count) {
             return Err(Error::Container("unexpected number of entries"));
         }
         let sealed = archive
@@ -93,14 +106,27 @@ impl<R: Read + Seek> Bundle<R> {
         }
         drop(sealed);
 
-        let ocsp = (1..count - 1)
-            .map(|index| entry(&mut archive, index, &ocsp_path(index - 1), MAX_OCSP))
+        let second = archive
+            .by_index_raw(1)
+            .map_err(|_| Error::Container("unreadable bundle entry"))?;
+        let named = count > 2 && second.name().ok().as_deref() == Some(NAME_PATH);
+        drop(second);
+        let name = named
+            .then(|| entry(&mut archive, 1, NAME_PATH, MAX_NAME))
+            .transpose()?;
+        let first = 1 + usize::from(named);
+        if count - 1 - first > MAX_ANSWERS {
+            return Err(Error::Container("too many revocation answers"));
+        }
+        let ocsp = (first..count - 1)
+            .map(|index| entry(&mut archive, index, &ocsp_path(index - first), MAX_OCSP))
             .collect::<Result<_, _>>()?;
         let token = entry(&mut archive, count - 1, TOKEN_PATH, MAX_TOKEN)?;
         Ok(Self {
             archive,
             token,
             ocsp,
+            name,
         })
     }
 
@@ -164,6 +190,21 @@ mod tests {
         assert_eq!(bundle.ocsp, answers);
         assert!(open(b"junk".to_vec()).is_err());
         assert!(build(b"token", &vec![Vec::new(); MAX_ANSWERS + 1], b"sealed").is_err());
+    }
+
+    #[test]
+    fn a_sealed_name_goes_before_the_answers() {
+        let mut writer = Writer::new(Vec::new()).unwrap();
+        writer.sealed().write_all(b"sealed").unwrap();
+        writer.name = Some(b"name".to_vec());
+        let answers = vec![b"answer".to_vec(); MAX_ANSWERS];
+        let bytes = writer.finish(b"token", &answers).unwrap();
+        let bundle = open(bytes).unwrap();
+        assert_eq!(bundle.name.as_deref(), Some(&b"name"[..]));
+        assert_eq!(bundle.ocsp, answers);
+        assert_eq!(bundle.token, b"token");
+        let plain = open(build(b"token", &[], b"sealed").unwrap()).unwrap();
+        assert_eq!(plain.name, None);
     }
 
     #[test]

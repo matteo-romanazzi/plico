@@ -1,13 +1,15 @@
 //! Desktop window for `plico-core`. The screens are in `ui/`; this side does
 //! what a web page cannot.
 //!
-//! Mostly a preview of the layout: only proofs work on real files, sharing one
-//! and checking one.
+//! Work in progress: stamping, opening, sharing a proof and checking one work on
+//! real files. An unstamped plico lives only in memory.
 
 // A released build opens no console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
+mod files;
+mod settings;
 mod stamp;
 
 use std::fs;
@@ -21,8 +23,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use plico_core::Trust;
 use serde::Serialize;
+use settings::Settings;
 use stamp::Passwords;
-use tauri::{DragDropEvent, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{DragDropEvent, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons};
 use zeroize::Zeroizing;
 
@@ -46,6 +49,11 @@ struct Authorities {
 }
 
 #[tauri::command]
+fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+#[tauri::command]
 fn authorities() -> Authorities {
     Authorities {
         checked: plico_core::PROVIDERS_CHECKED,
@@ -64,6 +72,8 @@ fn authorities() -> Authorities {
 #[derive(Serialize)]
 struct Listed {
     name: String,
+    /// Whether the real name is inside, for a password to read.
+    hidden: bool,
     /// When the file last changed, in milliseconds since 1970.
     modified: Option<u128>,
 }
@@ -74,6 +84,13 @@ struct Folder {
     folders: Vec<String>,
     /// Newest first.
     bundles: Vec<Listed>,
+}
+
+impl Folder {
+    /// The names of the plicos, newest first.
+    fn bundles(&self) -> impl Iterator<Item = &str> {
+        self.bundles.iter().map(|listed| listed.name.as_str())
+    }
 }
 
 /// What is directly inside `folder`, which must be in a vault.
@@ -105,6 +122,7 @@ fn contents(folder: &Path) -> Result<Folder, String> {
         })
         .map(|entry| Listed {
             name: entry.file_name().to_string_lossy().into_owned(),
+            hidden: stamp::sealed_name(&entry.path()).is_some(),
             modified: entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
@@ -409,8 +427,13 @@ fn vaults(access: State<'_, Access>) -> Vec<PathBuf> {
 }
 
 #[tauri::command]
-fn remove_vault(access: State<'_, Access>, folder: PathBuf) -> Result<(), String> {
-    access.remove_vault(&folder)
+fn remove_vault(
+    access: State<'_, Access>,
+    settings: State<'_, Settings>,
+    folder: PathBuf,
+) -> Result<(), String> {
+    access.remove_vault(&folder);
+    settings.set_folders(&access.vaults())
 }
 
 // The dialogs below block, so their commands are async: that keeps them off the
@@ -421,6 +444,7 @@ fn remove_vault(access: State<'_, Access>, folder: PathBuf) -> Result<(), String
 async fn add_vault(
     window: WebviewWindow,
     access: State<'_, Access>,
+    settings: State<'_, Settings>,
 ) -> Result<Option<PathBuf>, String> {
     let Some(folder) = window
         .dialog()
@@ -431,7 +455,8 @@ async fn add_vault(
         return Ok(None);
     };
     let folder = chosen(folder)?;
-    access.add_vault(folder.clone())?;
+    access.add_vault(folder.clone());
+    settings.set_folders(&access.vaults())?;
     Ok(Some(folder))
 }
 
@@ -503,16 +528,19 @@ async fn pick_proof_output(
     window: WebviewWindow,
     access: State<'_, Access>,
     bundle: PathBuf,
+    name: String,
 ) -> Result<Option<PathBuf>, String> {
     let mut dialog = window
         .dialog()
         .file()
         .set_parent(&window)
         .add_filter("Zip", &["zip"]);
-    if let (Some(folder), Some(stem)) = (bundle.parent(), bundle.file_stem()) {
+    if let Some(folder) = bundle.parent() {
+        // The name shown in the window, which is not the file's if it is hidden.
+        let stem = name.strip_suffix(".plico").unwrap_or(&name);
         dialog = dialog
             .set_directory(folder)
-            .set_file_name(format!("{} - proof.zip", stem.to_string_lossy()));
+            .set_file_name(format!("{stem} - proof.zip"));
     }
     let Some(path) = dialog.blocking_save_file() else {
         return Ok(None);
@@ -527,12 +555,27 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Access::default())
         .manage(Passwords::default())
+        .manage(Settings::default())
         .setup(|app| {
-            let settings = app.path().app_config_dir()?;
-            app.state::<Access>().load(settings.join("vaults.json"));
+            let portable = settings::portable();
+            let (base, directory) = match &portable {
+                Some((base, data)) => (Some(base.clone()), data.clone()),
+                None => (None, app.path().app_config_dir()?),
+            };
+            settings::open(&app.state(), &app.state(), &directory, base);
+            // Made here, so that a portable window keeps its browser files with it.
+            let config = app.config().app.windows[0].clone();
+            let mut window = WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            if portable.is_some() {
+                window = window.data_directory(directory.join("webview"));
+            }
+            window.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            version,
+            settings::settings,
+            settings::set_preferences,
             authorities,
             list_folder,
             read_image,
@@ -549,6 +592,16 @@ fn main() {
             pick_folder,
             pick_proof_output,
             stamp::stamp_plico,
+            stamp::reveal_names,
+            stamp::opens_any,
+            files::new_folder,
+            files::rename_entry,
+            files::rename_hidden,
+            files::hide_name,
+            files::delete_plico,
+            files::delete_folder,
+            files::holds_plicos,
+            files::show_in_folder,
             stamp::keep_password,
             stamp::forget_password,
             set_unsaved

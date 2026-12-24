@@ -14,10 +14,12 @@
       <button id="example-vault" data-icon="sparkle" hidden>Example folders</button>
       <span class="space"></span>
       <button data-screen="open" data-icon="verify">Verify</button>
+      <button id="open-settings" data-icon="settings">Settings</button>
+      <p class="small" id="version"></p>
     </nav>
 
     <main>
-      <p id="notice" role="status" hidden></p>
+      <p id="notice" role="status" title="Dismiss" hidden></p>
 
       <section id="vault">
         <div id="gate" class="pane" hidden>
@@ -34,6 +36,8 @@
         <header class="bar" id="vault-bar">
           <button id="new-plico" class="primary" data-icon="add">New plico</button>
           <button id="new-folder" data-icon="folderAdd">New folder</button>
+          <button id="show-names" data-icon="lockOpen" hidden>Unlock folder…</button>
+          <button id="lock-folder" data-icon="lockClosed" hidden>Lock</button>
           <span class="space"></span>
           <input type="search" id="search" placeholder="Search by name" aria-label="Search by name" />
         </header>
@@ -108,7 +112,7 @@
           <div id="locked" class="pane">
             <form id="unlock">
               <label>Password <input type="password" id="open-password" autocomplete="off" /></label>
-              <p class="row"><button class="primary">Unlock</button> <span class="small" id="unlock-hint">Any password works here.</span></p>
+              <p class="row"><button class="primary" data-icon="lockOpen">Unlock</button> <span class="small" id="unlock-hint">Any password works here.</span></p>
             </form>
           </div>
           <div id="contents" hidden>
@@ -119,7 +123,7 @@
       </section>
 
       <footer>
-        <span></span>
+        <span id="countdown" title="Any click, key or scroll starts the time again."></span>
         <button id="ask-stamp" class="primary" data-icon="lockClosed">Stamp…</button>
       </footer>
     </main>
@@ -127,23 +131,51 @@
     <div id="menu" role="menu" hidden></div>
 
     <dialog id="delete-dialog">
-      <h2 id="delete-title"></h2>
-      <p id="delete-consequence"></p>
-      <p class="row end">
-        <button type="button" id="delete-no">Cancel</button>
-        <button type="button" id="delete-yes" class="danger">Delete</button>
-      </p>
+      <form id="delete-fields" autocomplete="off">
+        <h2 id="delete-title"></h2>
+        <div class="caution danger-note" id="delete-warning" role="alert">
+          <strong>This cannot be undone.</strong>
+          It does not go to the Recycle Bin, and Plico cannot bring it back.
+        </div>
+        <p id="delete-consequence"></p>
+        <button type="button" id="delete-copy" title="Copy" hidden></button>
+        <label id="delete-proof"><span id="delete-label"></span>
+          <input type="password" id="delete-typed" autocomplete="off" />
+        </label>
+        <p class="small" id="delete-problem" role="alert"></p>
+        <p class="row end">
+          <button type="button" id="delete-no">Cancel</button>
+          <button class="danger" id="delete-yes" data-icon="remove">Delete</button>
+        </p>
+      </form>
     </dialog>
 
     <dialog id="folder-dialog">
       <form id="folder-fields" autocomplete="off">
         <h2>New folder</h2>
         <label>Name <input type="text" id="folder-name" /></label>
-        <p class="small">Mock-up: nothing is created on disk.</p>
+        <p class="small" id="folder-mock">Mock-up: nothing is created on disk.</p>
         <p class="row end">
           <span class="small" id="folder-problem" role="alert"></span>
           <button type="button" id="folder-cancel">Cancel</button>
-          <button class="primary">Create</button>
+          <button class="primary" data-icon="folderAdd">Create</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="rename-dialog">
+      <form id="rename-fields" autocomplete="off">
+        <h2 id="rename-title">Rename</h2>
+        <p class="small" id="hide-about">
+          The file gets a random-looking name, and only the password shows the real one.
+          Backups or synced copies made earlier may still carry the old name.
+        </p>
+        <label id="rename-new">New name <input type="text" id="rename-name" /></label>
+        <label id="rename-secret">Password <input type="password" id="rename-password" autocomplete="off" /></label>
+        <p class="small" id="rename-problem" role="alert"></p>
+        <p class="row end">
+          <button type="button" id="rename-cancel">Cancel</button>
+          <button class="primary" id="rename-go">Rename</button>
         </p>
       </form>
     </dialog>
@@ -163,7 +195,7 @@
         <p class="small" id="share-status" role="status"></p>
         <p class="row end">
           <button type="button" id="share-cancel">Cancel</button>
-          <button class="primary" id="share-save">Choose where to save…</button>
+          <button class="primary" id="share-save" data-icon="share">Choose where to save…</button>
         </p>
       </form>
     </dialog>
@@ -180,10 +212,58 @@
       </form>
     </dialog>
 
+    <dialog id="names-dialog">
+      <form id="names-fields" autocomplete="off">
+        <h2>Unlock folder</h2>
+        <p class="small">
+          Shows hidden names, and opens plicos with this password without asking again,
+          until you lock the folder or leave Plico unused for 5 minutes. Nothing inside
+          is decrypted until you open it.
+        </p>
+        <label>Password <input type="password" id="names-password" autocomplete="off" /></label>
+        <p class="small" id="names-problem" role="alert"></p>
+        <p class="row end">
+          <button type="button" id="names-cancel">Cancel</button>
+          <button class="primary" id="names-go" data-icon="lockOpen">Unlock</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="settings-dialog">
+      <form method="dialog">
+        <h2>Settings</h2>
+        <label>Lock unlocked folders after
+          <select id="lock-after">
+            <option value="1">1 minute</option>
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">1 hour</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="hide-by-default" /> Hide the names of new plicos</label>
+        <p class="small" id="settings-portable"></p>
+        <p class="small">
+          Kept in <span id="settings-file"></span>. It lists your folders, so anyone who can
+          read it learns where your plicos are. No password or hidden name is saved.
+        </p>
+        <p class="row end">
+          <span class="small" id="settings-problem" role="alert"></span>
+          <button type="button" id="settings-close">Close</button>
+        </p>
+      </form>
+    </dialog>
+
     <dialog id="new-dialog">
       <form id="new-fields" autocomplete="off">
         <h2>New plico</h2>
         <label>Name <input type="text" id="new-name" /></label>
+        <label class="check" id="new-hide">
+          <input type="checkbox" id="new-hidden" /> Hide the name
+        </label>
+        <p class="small" id="new-hide-note">
+          The file gets a random-looking name. Only the password shows the real one.
+        </p>
         <div id="new-secret">
           <label>Password <input type="password" id="new-password" autocomplete="off" /></label>
           <label>Repeat password <input type="password" id="new-repeat" autocomplete="off" /></label>
@@ -196,7 +276,7 @@
         <p class="row end">
           <span class="small" id="new-problem" role="alert"></span>
           <button type="button" id="new-cancel">Cancel</button>
-          <button class="primary">Create</button>
+          <button class="primary" data-icon="add">Create</button>
         </p>
       </form>
     </dialog>

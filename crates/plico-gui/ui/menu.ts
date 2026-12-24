@@ -1,5 +1,19 @@
 // The right-click menu and the question asked before deleting.
 
+import { icon, type IconName } from "./icons";
+
+/** The picture beside each thing a menu can offer. */
+const pictures: Record<string, IconName> = {
+  Open: "open",
+  "Show in Explorer": "folderOpen",
+  Rename: "rename",
+  "Hide name": "eyeOff",
+  Delete: "remove",
+  Lock: "lockClosed",
+  Unlock: "lockOpen",
+  "Remove from list": "dismiss",
+};
+
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 
@@ -11,6 +25,8 @@ export function showMenu(event: MouseEvent, items: [string, () => void][]) {
       const button = document.createElement("button");
       button.setAttribute("role", "menuitem");
       button.textContent = label;
+      if (label === "Delete") button.className = "destructive";
+      if (label in pictures) button.prepend(icon(pictures[label]));
       button.onclick = () => {
         menu.hidden = true;
         run();
@@ -36,16 +52,58 @@ document.addEventListener("keydown", (event) => {
 });
 addEventListener("blur", close);
 
-/** Asks before something is deleted, and runs `run` if the answer is yes. */
-export function confirmDelete(name: string, consequence: string, run: () => void) {
+/** What must be typed to delete something for good. */
+export type Proof = {
+  label: string;
+  secret: boolean;
+  /** Something a click copies, to paste instead of typing it. */
+  copy?: string;
+  /** Does the deleting with what was typed, and throws if that is not right. */
+  run: (typed: string) => Promise<unknown>;
+};
+
+/** Asks before something is deleted, and runs `run` if the answer is yes. With
+ * `proof`, something has to be typed, and the deletion cannot be undone. */
+export function confirmDelete(name: string, consequence: string, run: () => void, proof?: Proof) {
   const dialog = $<HTMLDialogElement>("delete-dialog");
-  $("delete-title").textContent = `Delete “${name}”?`;
+  const field = $<HTMLInputElement>("delete-typed");
+  const yes = $<HTMLButtonElement>("delete-yes");
+  $("delete-title").textContent = `Delete “${name}”${proof ? " for good" : ""}?`;
   $("delete-consequence").textContent = consequence;
+  $("delete-warning").hidden = $("delete-proof").hidden = !proof;
+  $("delete-label").textContent = proof?.label ?? "";
+  const copy = $<HTMLButtonElement>("delete-copy");
+  copy.hidden = !proof?.copy;
+  copy.replaceChildren(icon("copy"), proof?.copy ?? "");
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(proof!.copy!);
+    $("delete-problem").textContent = "Copied. Paste it below.";
+    field.focus();
+  };
+  $("delete-problem").textContent = "";
+  field.type = proof?.secret ? "password" : "text";
+  field.value = "";
+  yes.disabled = false;
   $("delete-no").onclick = () => dialog.close();
-  $("delete-yes").onclick = () => {
+  dialog.onclose = () => (field.value = "");
+  $("delete-fields").onsubmit = async (event) => {
+    event.preventDefault();
+    if (yes.disabled || (proof && !field.value)) return;
+    if (proof) {
+      yes.disabled = true;
+      $("delete-problem").textContent = "Deleting…";
+      try {
+        await proof.run(field.value);
+      } catch (error) {
+        yes.disabled = false;
+        $("delete-problem").textContent = String(error);
+        return;
+      }
+    }
     dialog.close();
     run();
   };
   dialog.showModal();
-  $("delete-no").focus();
+  if (proof) field.focus();
+  else $("delete-no").focus();
 }

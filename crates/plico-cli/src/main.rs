@@ -17,6 +17,7 @@ Usage:
   plico verify <bundle> [--extract <folder>] [--ca <roots.pem>]
   plico upgrade <bundle> [--ca <roots.pem>]
   plico providers
+  plico --version
 
 stamp packs the files with a random timestamp salt, sends the SHA-256 of that
 package to a timestamp authority and writes a zip holding
@@ -81,12 +82,16 @@ enum Command {
     Upgrade(Options),
     Providers,
     Help,
+    Version,
 }
 
 fn parse(args: &[&str]) -> Result<Command, String> {
     let (&name, rest) = args.split_first().ok_or("")?;
     if matches!(name, "help" | "--help" | "-h") {
         return Ok(Command::Help);
+    }
+    if matches!(name, "--version" | "-V") {
+        return Ok(Command::Version);
     }
     if name == "providers" {
         return match rest {
@@ -187,6 +192,10 @@ fn main() -> ExitCode {
             providers();
             Ok(())
         }
+        Ok(Command::Version) => {
+            println!("plico {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Ok(Command::Help) => {
             println!("{USAGE}");
             Ok(())
@@ -273,6 +282,7 @@ fn stamp_config(options: &Options) -> Result<StampConfig, Box<dyn Error>> {
         tsa_url: options.tsa.clone().ok_or("--tsa is required")?,
         trust: trust(options.ca.as_deref())?,
         ocsp: !options.no_ocsp,
+        sealed_name: None,
     })
 }
 

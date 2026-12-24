@@ -79,6 +79,86 @@ fn write_with<T>(
     Ok(result)
 }
 
+/// Fails unless `name` can be given to a file or folder on every system.
+fn check_new_name(name: &str) -> Result<(), Error> {
+    let bad = name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with(['.', ' '])
+        || name.contains(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c));
+    if bad {
+        return Err(Error::Io(format!(
+            "{name:?} cannot be a name: leave out / \\ : * ? \" < > | and do not start or end \
+             with a dot"
+        )));
+    }
+    Ok(())
+}
+
+/// Makes a folder called `name` inside `parent`, which must not have one.
+pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, Error> {
+    check_new_name(name)?;
+    let path = parent.join(name);
+    std::fs::create_dir(&path)
+        .map_err(|e| Error::Io(format!("cannot make {}: {e}", path.display())))?;
+    Ok(path)
+}
+
+/// Gives the file or folder at `path` another name where it is. Never
+/// overwrites.
+pub fn rename(path: &Path, name: &str) -> Result<PathBuf, Error> {
+    check_new_name(name)?;
+    let target = path.with_file_name(name);
+    // A change of case only finds itself on file systems that ignore it.
+    let same = path
+        .file_name()
+        .and_then(|old| old.to_str())
+        .is_some_and(|old| old.to_lowercase() == name.to_lowercase());
+    if !same {
+        ensure_absent(&target)?;
+    }
+    std::fs::rename(path, &target)
+        .map_err(|e| Error::Io(format!("cannot rename {}: {e}", path.display())))?;
+    Ok(target)
+}
+
+/// Whether there is a `.plico` file anywhere in `folder`. Links are not
+/// followed.
+pub fn holds_bundles(folder: &Path) -> Result<bool, Error> {
+    let failed = |e: std::io::Error| Error::Io(format!("cannot read {}: {e}", folder.display()));
+    for entry in std::fs::read_dir(folder).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let path = entry.path();
+        let found = if entry.file_type().map_err(failed)?.is_dir() {
+            holds_bundles(&path)?
+        } else {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("plico"))
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Deletes a file, or a folder with all that is in it, for good. A folder with
+/// a bundle anywhere in it is refused: each is deleted on its own. A link is
+/// removed without touching what it points to.
+pub fn delete(path: &Path) -> Result<(), Error> {
+    let failed = |e: std::io::Error| Error::Io(format!("cannot delete {}: {e}", path.display()));
+    if std::fs::symlink_metadata(path).map_err(failed)?.is_dir() {
+        if holds_bundles(path)? {
+            return Err(Error::Io(format!(
+                "{} still holds plicos: delete them one by one first",
+                path.display()
+            )));
+        }
+        std::fs::remove_dir_all(path).map_err(failed)
+    } else {
+        std::fs::remove_file(path).map_err(failed)
+    }
+}
+
 /// The path of a stored name inside `folder`. Names come from the bundle, so
 /// anything that could land elsewhere is refused.
 fn inside(folder: &Path, name: &str) -> Result<PathBuf, Error> {
@@ -244,6 +324,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn folders_are_made_and_renamed_without_overwriting() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = create_folder(directory.path(), "Flat").unwrap();
+        assert!(create_folder(directory.path(), "Flat").is_err());
+        for bad in ["", "..", ".hidden", "a/b", "a\\b", "C:", "a?", "end."] {
+            assert!(create_folder(directory.path(), bad).is_err(), "{bad}");
+        }
+
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        std::fs::write(folder.join("b"), b"b").unwrap();
+        assert!(rename(&folder.join("a"), "b").is_err());
+        assert_eq!(std::fs::read(folder.join("b")).unwrap(), b"b");
+        let renamed = rename(&folder.join("a"), "A").unwrap();
+        assert_eq!(std::fs::read(renamed).unwrap(), b"a");
+        assert!(rename(&folder, "Home").unwrap().join("b").exists());
+    }
+
+    #[test]
+    fn deletes_a_file_or_a_folder_with_what_is_in_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = create_folder(directory.path(), "Flat").unwrap();
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        std::fs::write(folder.join("b"), b"b").unwrap();
+        delete(&folder.join("a")).unwrap();
+        assert!(folder.join("b").exists());
+        let inner = create_folder(&folder, "Inner").unwrap();
+        std::fs::write(inner.join("c.PLICO"), b"c").unwrap();
+        assert!(delete(&folder).is_err() && folder.join("b").exists());
+        delete(&inner.join("c.PLICO")).unwrap();
+        delete(&folder).unwrap();
+        assert!(!folder.exists() && delete(&folder).is_err());
     }
 
     #[test]

@@ -13,6 +13,9 @@
 //! - [`share_proof`] takes the files and timestamp out of the encryption, to
 //!   hand to someone (offline);
 //! - [`verify_proof`] checks what was handed over, without a password;
+//! - a bundle's name can be hidden: save it as [`random_file_name`], keep the
+//!   real one inside with [`seal_name`], and read it back with [`sealed_name`]
+//!   and [`reveal_names`] (offline);
 //! - [`PROVIDERS`] lists timestamp authorities the user can choose from.
 //!
 //! Files are read and written as streams, never loaded whole, so their size is
@@ -23,6 +26,7 @@
 mod asic;
 mod bundle;
 mod error;
+mod names;
 mod net;
 mod ocsp;
 mod ops;
@@ -39,14 +43,18 @@ mod trust;
 mod verify;
 
 pub use error::Error;
+pub use names::{random_file_name, reveal_names, seal_name};
 pub use ocsp::Revocation;
 pub use ops::{
     Certificate, Checked, Postmark, StampConfig, StampRevocation, Stamped, StoredRevocation,
-    Upgrade, UpgradeRevocation, check, check_note, default_bundle_name, extract, stamp, stamp_note,
-    upgrade, verify, write_upgraded,
+    Upgrade, UpgradeRevocation, check, check_note, check_password, default_bundle_name, extract,
+    sealed_name, stamp, stamp_note, upgrade, verify, write_hidden, write_renamed, write_upgraded,
 };
 pub use package::{FileInfo, InputFile};
 pub use proof::{extract_proof, read_file, read_proof_file, share_proof, verify_proof};
 pub use providers::{PROVIDERS, PROVIDERS_CHECKED, Provider};
-pub use storage::{ensure_absent, replace, replace_with, save_new, write_new};
+pub use storage::{
+    create_folder, delete, ensure_absent, holds_bundles, rename, replace, replace_with, save_new,
+    write_new,
+};
 pub use trust::Trust;

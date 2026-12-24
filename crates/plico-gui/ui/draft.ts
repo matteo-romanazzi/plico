@@ -18,6 +18,8 @@ export type Draft = {
   items: (Note | File)[];
   selected: number;
   stamped: boolean;
+  /** Whether to save it under a name only its password can read. */
+  hidden?: boolean;
   /** Stands for the password, which is held outside the page. */
   password?: number;
 };

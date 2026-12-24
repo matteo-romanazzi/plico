@@ -10,7 +10,8 @@ Please report suspected vulnerabilities privately, using the "Report a
 vulnerability" button under the repository's **Security** tab. Do not open a
 public issue.
 
-Include the affected version or commit, what an attacker needs, and steps to
+Include the affected version (`plico --version`, or the bottom left of the
+window) or commit, what an attacker needs, and steps to
 reproduce.
 There is no guaranteed response time.
 

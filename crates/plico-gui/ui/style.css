@@ -65,7 +65,8 @@ label.check { flex-direction: row; align-items: center; gap: 8px; }
 .row { display: flex; gap: 8px; margin: 6px 0 0; align-items: center; flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
 .small { font-size: 12px; opacity: 0.7; margin: 0; }
-#notice { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--accent); }
+#notice { margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--line); border-left: 3px solid var(--accent); cursor: pointer; }
+#notice::after { content: "✕"; float: right; margin-left: 12px; opacity: 0.5; }
 
 .space { flex: 1; }
 .bar .small { align-self: center; }
@@ -113,10 +114,17 @@ nav button .icon { margin-right: 10px !important; }
 
 input[type="search"], input[type="text"] { user-select: text; }
 #menu { position: fixed; z-index: 10; min-width: 160px; display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px #0004; }
-#menu button { text-align: left; border: 0; background: transparent; padding: 5px 12px; }
+#menu button { display: flex; align-items: center; gap: 10px; text-align: left; border: 0; background: transparent; padding: 5px 12px; }
 #menu button:hover, #menu button:focus { background: var(--hover); }
+#menu button.destructive { color: light-dark(#b3261e, #ff8a80); }
+#menu button.destructive:not(:first-child) { border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; margin-top: 4px; padding-top: 8px; }
 button.danger { background: #c42b1c; border-color: #c42b1c; color: white; }
 button.danger:not(:disabled):hover { background: #a52315; }
+.danger-note { font-size: 14px; border-width: 2px; border-color: #c42b1c; background: light-dark(#fde7e5, #5a1d18); }
+.danger-note strong { display: block; font-size: 16px; }
+#delete-consequence { margin: 0; }
+#settings-file { user-select: text; overflow-wrap: anywhere; }
+#delete-copy { display: flex; align-items: center; gap: 8px; align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; text-align: left; font-weight: 600; }
 #new-secret { display: flex; flex-direction: column; gap: 10px; }
 div.empty .row { justify-content: center; }
 #note-area.sealed { background: var(--window); padding: 16px; }
