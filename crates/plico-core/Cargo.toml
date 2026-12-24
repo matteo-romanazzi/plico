@@ -7,7 +7,12 @@ description = "Timestamps a file with RFC 3161, packs it as an ASiC-S container 
 readme = "../../README.md"
 publish = false
 
+[features]
+# Moving files to the Recycle Bin, for clients that delete.
+recycle = ["dep:trash"]
+
 [dependencies]
+trash = { version = "5", optional = true }
 age = "0.11"
 sha2 = "0.10"
 getrandom = "0.2"

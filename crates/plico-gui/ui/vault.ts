@@ -360,6 +360,9 @@ function drawVaults() {
           ...(vault.real && !open
             ? [["Unlock", () => padlock.click()] as [string, () => void]]
             : [[open ? "Lock" : "Unlock", () => padlock.click()] as [string, () => void]]),
+          ...(vault.real
+            ? [["Show in Explorer", () => show(vault.id)] as [string, () => void]]
+            : []),
           [
             "Remove from list",
             () => {
@@ -402,21 +405,145 @@ function folderRow(vault: Vault, name: string) {
   const row = document.createElement("button");
   row.append(picture, label);
   row.onclick = () => void go(vault, join(vault.here, name));
-  row.oncontextmenu = (event) => showMenu(event, [["Open", () => row.click()]]);
+  const path = `${vault.id}/${join(vault.here, name)}`;
+  const change = vault.real
+    ? ([
+        ["Show in Explorer", () => show(path)],
+        ["Rename", () => keepsDrafts(vault, name) || askRename(vault, name, path)],
+        ["Delete", () => keepsDrafts(vault, name) || askDeleteFolder(vault, name, path)],
+      ] as [string, () => void][])
+    : [];
+  row.oncontextmenu = (event) => showMenu(event, [["Open", () => row.click()], ...change]);
+  row.onkeydown = (event) => {
+    if (event.key === "F2") change[1]?.[1]();
+    if (event.key === "Delete") change[2]?.[1]();
+  };
   const item = document.createElement("li");
   item.append(row);
   return item;
 }
 
-/** A mock-up: nothing on disk is touched. */
+const dirOf = (vault: Vault) => (vault.here ? `${vault.id}/${vault.here}` : vault.id);
+
+const show = (path: string) =>
+  void invoke("show_in_folder", { path }).catch((error) => hooks.report(String(error)));
+
+/** Whether a folder holds unstamped plicos, which moving it would lose. */
+function keepsDrafts(vault: Vault, name: string) {
+  const below = join(vault.here, name);
+  const kept = drafts.some(
+    (d) => d.vault === vault.id && (d.folder === below || d.folder.startsWith(`${below}/`)),
+  );
+  if (kept) hooks.report("That folder has plicos that are not stamped yet. Stamp or delete them first.");
+  return kept;
+}
+
+async function recycle(vault: Vault, path: string) {
+  try {
+    await invoke("delete_entry", { path });
+  } catch (error) {
+    hooks.report(String(error));
+  }
+  void go(vault, vault.here, true);
+}
+
+function askDeleteFolder(vault: Vault, name: string, path: string) {
+  confirmDelete(
+    name,
+    "The folder and everything in it, including other files, goes to the Recycle Bin.",
+    () => void recycle(vault, path),
+  );
+}
+
+/** Asks for a new name for a folder, or else for the plico `entry`. */
+function askRename(vault: Vault, name: string, path: string, entry?: Entry) {
+  heading("Rename", false);
+  const field = $<HTMLInputElement>("rename-name");
+  const known = !entry?.hidden || revealed.has(path);
+  const shown = entry?.hidden ? (revealed.get(path) ?? "") : name;
+  field.value = entry ? shown.replace(/\.plico$/i, "") : shown;
+  $<HTMLInputElement>("rename-password").value = "";
+  $("rename-problem").textContent = "";
+  // A hidden name is inside the file, and writing it takes its password.
+  $("rename-secret").hidden = !entry?.hidden || (known && passwordsOf(vault.id).length > 0);
+  renaming = { vault, path, entry };
+  $<HTMLDialogElement>("rename-dialog").showModal();
+  field.select();
+}
+let renaming: { vault: Vault; path: string; entry?: Entry; hide?: boolean } | undefined;
+
+/** Sets the rename dialog up for renaming, or else for hiding a name. */
+function heading(title: string, hiding: boolean) {
+  $("rename-title").textContent = title;
+  $("rename-go").textContent = hiding ? "Hide" : "Rename";
+  $("hide-about").hidden = !hiding;
+  $("rename-new").hidden = hiding;
+}
+
+/** Asks for the password to hide a plico's name with, unless the folder has it. */
+async function askHide(vault: Vault, entry: Entry) {
+  const path = pathOf(vault, entry);
+  renaming = { vault, path, entry, hide: true };
+  heading(`Hide the name of “${entry.name}”`, true);
+  $<HTMLInputElement>("rename-name").value = entry.name;
+  $<HTMLInputElement>("rename-password").value = "";
+  $("rename-problem").textContent = "";
+  $("rename-secret").hidden = passwordsOf(vault.id).length > 0;
+  $<HTMLDialogElement>("rename-dialog").showModal();
+}
+
+/** Runs `command` with the password typed, or else with whichever of the
+ * folder's passwords it works with. */
+async function withPassword<T>(vault: Vault, command: (number: number) => Promise<T>) {
+  const typed = $<HTMLInputElement>("rename-password").value;
+  if (!$("rename-secret").hidden && !typed) throw "Type the plico's password.";
+  const own = typed ? await invoke<number>("keep_password", { password: typed }) : undefined;
+  try {
+    let failure: unknown = "Type the plico's password.";
+    for (const number of own !== undefined ? [own] : passwordsOf(vault.id)) {
+      try {
+        return await command(number);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    $("rename-secret").hidden = false;
+    throw failure;
+  } finally {
+    if (own !== undefined) void invoke("forget_password", { number: own });
+  }
+}
+
+async function hide(vault: Vault, path: string, entry: Entry) {
+  const file = await withPassword(vault, (number) =>
+    invoke<string>("hide_name", { path, number }),
+  );
+  // An unlocked folder goes on showing it.
+  if (isUnlocked(vault.id)) {
+    revealed.set(`${vault.id}/${join(entry.folder, file)}`, entry.name);
+  }
+}
+
+async function rename(vault: Vault, path: string, entry: Entry | undefined, name: string) {
+  if (!entry?.hidden) {
+    await invoke("rename_entry", { path, name: entry ? `${name}.plico` : name });
+    return;
+  }
+  await withPassword(vault, (number) => invoke("rename_hidden", { path, name, number }));
+  if (revealed.has(path)) revealed.set(path, `${name}.plico`);
+}
+
+/** Deletes a plico: a saved one goes to the Recycle Bin. */
 function askDelete(vault: Vault, entry: Entry) {
+  const saved = vault.real && !entry.draft;
   const stamped = entry.draft ? entry.draft.stamped : true;
-  const consequence = stamped
-    ? "Its proof of date goes with it, and a new stamp can only prove a later date."
-    : "Everything in it is gone for good.";
-  const mock =
-    vault.real && !entry.draft ? " (Mock-up: the file on your disk is not touched.)" : "";
-  confirmDelete(titleOf(vault, entry), consequence + mock, () => {
+  const consequence = saved
+    ? "It goes to the Recycle Bin. Without it, a new stamp can only prove a later date."
+    : stamped
+      ? "Its proof of date goes with it, and a new stamp can only prove a later date."
+      : "Everything in it is gone for good.";
+  confirmDelete(titleOf(vault, entry), consequence, () => {
+    if (saved) return void recycle(vault, pathOf(vault, entry));
     if (entry.draft) {
       if (entry.draft.password !== undefined) {
         void invoke("forget_password", { number: entry.draft.password });
@@ -454,16 +581,25 @@ function bundleRow(vault: Vault, entry: Entry) {
           vault.id,
           vault.real ? `${vault.id}/${join(vault.here, entry.name)}` : undefined,
         );
-  // Deleting a file from disk is not done yet, so it is not offered.
-  const removable = !vault.real || !!entry.draft;
+  // Only what is on disk can be shown or renamed here; a draft has its own name field.
+  const onDisk = vault.real && !entry.draft;
+  const renameIt = () => askRename(vault, entry.name, pathOf(vault, entry), entry);
   row.oncontextmenu = (event) =>
     showMenu(event, [
       ["Open", () => row.click()],
-      ...(removable ? [["Delete", () => askDelete(vault, entry)] as [string, () => void]] : []),
+      ...(onDisk
+        ? ([
+            ["Show in Explorer", () => show(pathOf(vault, entry))],
+            ["Rename", renameIt],
+            ...(entry.hidden ? [] : [["Hide name", () => void askHide(vault, entry)]]),
+          ] as [string, () => void][])
+        : []),
+      ["Delete", () => askDelete(vault, entry)],
     ]);
-  // The Delete key does the same.
+  // The keys do the same.
   row.onkeydown = (event) => {
-    if (removable && event.key === "Delete") askDelete(vault, entry);
+    if (event.key === "Delete") askDelete(vault, entry);
+    if (event.key === "F2" && onDisk) renameIt();
   };
   const item = document.createElement("li");
   item.append(row);
@@ -484,8 +620,7 @@ function draw() {
   for (const id of ["new-plico", "new-folder", "search"]) {
     $<HTMLButtonElement>(id).disabled = !vault;
   }
-  // Making folders is only done in the made-up vaults.
-  $("new-folder").hidden = !vault || vault.real;
+  $("new-folder").hidden = !vault;
   if (!vault) {
     $("show-names").hidden = $("lock-folder").hidden = true;
     $("path").replaceChildren();
@@ -541,10 +676,11 @@ export function setUpVaults(given: Hooks) {
   $("new-folder").onclick = () => {
     $<HTMLInputElement>("folder-name").value = "";
     $("folder-problem").textContent = "";
+    $("folder-mock").hidden = !!current!.real;
     dialog.showModal();
   };
   $("folder-cancel").onclick = () => dialog.close();
-  $("folder-fields").onsubmit = (event) => {
+  $("folder-fields").onsubmit = async (event) => {
     event.preventDefault();
     const vault = current!;
     const name = $<HTMLInputElement>("folder-name").value.trim();
@@ -552,10 +688,41 @@ export function setUpVaults(given: Hooks) {
       $("folder-problem").textContent = "Give it a name without / \\ or :";
     } else if (subfolders(vault).some((o) => o.toLowerCase() === name.toLowerCase())) {
       $("folder-problem").textContent = "There is already a folder with that name.";
+    } else if (vault.real) {
+      try {
+        await invoke("new_folder", { folder: dirOf(vault), name });
+        dialog.close();
+        void go(vault, vault.here, true);
+      } catch (error) {
+        $("folder-problem").textContent = String(error);
+      }
     } else {
       vault.made.add(join(vault.here, name));
       dialog.close();
       draw();
+    }
+  };
+
+  const renameDialog = $<HTMLDialogElement>("rename-dialog");
+  $("rename-cancel").onclick = () => renameDialog.close();
+  renameDialog.onclose = () => ($<HTMLInputElement>("rename-password").value = "");
+  $("rename-fields").onsubmit = async (event) => {
+    event.preventDefault();
+    const { vault, path, entry, hide: hiding } = renaming!;
+    const name = $<HTMLInputElement>("rename-name").value.trim();
+    const button = $<HTMLButtonElement>("rename-go");
+    if (!name || button.disabled) return;
+    button.disabled = true;
+    $("rename-problem").textContent = hiding ? "Hiding…" : "Renaming…";
+    try {
+      if (hiding) await hide(vault, path, entry!);
+      else await rename(vault, path, entry, name);
+      renameDialog.close();
+      void go(vault, vault.here, true);
+    } catch (error) {
+      $("rename-problem").textContent = String(error);
+    } finally {
+      button.disabled = false;
     }
   };
 

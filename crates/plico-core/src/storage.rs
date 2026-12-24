@@ -79,6 +79,60 @@ fn write_with<T>(
     Ok(result)
 }
 
+/// Fails unless `name` can be given to a file or folder on every system.
+fn check_new_name(name: &str) -> Result<(), Error> {
+    let bad = name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with(['.', ' '])
+        || name.contains(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c));
+    if bad {
+        return Err(Error::Io(format!(
+            "{name:?} cannot be a name: leave out / \\ : * ? \" < > | and do not start or end \
+             with a dot"
+        )));
+    }
+    Ok(())
+}
+
+/// Makes a folder called `name` inside `parent`, which must not have one.
+pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, Error> {
+    check_new_name(name)?;
+    let path = parent.join(name);
+    std::fs::create_dir(&path)
+        .map_err(|e| Error::Io(format!("cannot make {}: {e}", path.display())))?;
+    Ok(path)
+}
+
+/// Gives the file or folder at `path` another name where it is. Never
+/// overwrites.
+pub fn rename(path: &Path, name: &str) -> Result<PathBuf, Error> {
+    check_new_name(name)?;
+    let target = path.with_file_name(name);
+    // A change of case only finds itself on file systems that ignore it.
+    let same = path
+        .file_name()
+        .and_then(|old| old.to_str())
+        .is_some_and(|old| old.to_lowercase() == name.to_lowercase());
+    if !same {
+        ensure_absent(&target)?;
+    }
+    std::fs::rename(path, &target)
+        .map_err(|e| Error::Io(format!("cannot rename {}: {e}", path.display())))?;
+    Ok(target)
+}
+
+/// Moves a file, or a folder with all that is in it, to the Recycle Bin. What
+/// cannot go there stays where it is: nothing is deleted for good.
+#[cfg(feature = "recycle")]
+pub fn recycle(path: &Path) -> Result<(), Error> {
+    trash::delete(path).map_err(|e| {
+        Error::Io(format!(
+            "cannot move {} to the Recycle Bin: {e}",
+            path.display()
+        ))
+    })
+}
+
 /// The path of a stored name inside `folder`. Names come from the bundle, so
 /// anything that could land elsewhere is refused.
 fn inside(folder: &Path, name: &str) -> Result<PathBuf, Error> {
@@ -244,6 +298,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn folders_are_made_and_renamed_without_overwriting() {
+        let directory = tempfile::tempdir().unwrap();
+        let folder = create_folder(directory.path(), "Flat").unwrap();
+        assert!(create_folder(directory.path(), "Flat").is_err());
+        for bad in ["", "..", ".hidden", "a/b", "a\\b", "C:", "a?", "end."] {
+            assert!(create_folder(directory.path(), bad).is_err(), "{bad}");
+        }
+
+        std::fs::write(folder.join("a"), b"a").unwrap();
+        std::fs::write(folder.join("b"), b"b").unwrap();
+        assert!(rename(&folder.join("a"), "b").is_err());
+        assert_eq!(std::fs::read(folder.join("b")).unwrap(), b"b");
+        let renamed = rename(&folder.join("a"), "A").unwrap();
+        assert_eq!(std::fs::read(renamed).unwrap(), b"a");
+        assert!(rename(&folder, "Home").unwrap().join("b").exists());
     }
 
     #[test]

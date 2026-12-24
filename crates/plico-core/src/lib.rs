@@ -48,10 +48,14 @@ pub use ocsp::Revocation;
 pub use ops::{
     Certificate, Checked, Postmark, StampConfig, StampRevocation, Stamped, StoredRevocation,
     Upgrade, UpgradeRevocation, check, check_note, check_password, default_bundle_name, extract,
-    sealed_name, stamp, stamp_note, upgrade, verify, write_upgraded,
+    sealed_name, stamp, stamp_note, upgrade, verify, write_hidden, write_renamed, write_upgraded,
 };
 pub use package::{FileInfo, InputFile};
 pub use proof::{extract_proof, read_file, read_proof_file, share_proof, verify_proof};
 pub use providers::{PROVIDERS, PROVIDERS_CHECKED, Provider};
-pub use storage::{ensure_absent, replace, replace_with, save_new, write_new};
+#[cfg(feature = "recycle")]
+pub use storage::recycle;
+pub use storage::{
+    create_folder, ensure_absent, rename, replace, replace_with, save_new, write_new,
+};
 pub use trust::Trust;

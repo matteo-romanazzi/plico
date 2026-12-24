@@ -11,7 +11,7 @@ use crate::storage::Extractor;
 use crate::timestamp::TimestampToken;
 use crate::trust::Trust;
 use crate::verify::Link;
-use crate::{Error, asic, bundle, net, package, seal, timestamp, verify as signature};
+use crate::{Error, asic, bundle, names, net, package, seal, timestamp, verify as signature};
 
 /// How to stamp.
 pub struct StampConfig {
@@ -296,6 +296,57 @@ pub fn check_password<R: Read + Seek>(bundle: R, password: &str) -> Result<(), E
     Ok(())
 }
 
+/// Writes a copy of `bundle` with `name` sealed inside, so that it can be saved
+/// under a [`random_file_name`](crate::random_file_name). The password must be
+/// the bundle's own. `neighbours` are as for [`seal_name`](crate::seal_name).
+/// The encrypted part is copied as it is.
+pub fn write_hidden<R: Read + Seek, W: Write>(
+    bundle: R,
+    password: &str,
+    name: &str,
+    neighbours: &[Vec<u8>],
+    output: W,
+) -> Result<(), Error> {
+    let mut clear = bundle::Bundle::open(bundle)?;
+    if clear.name.is_some() {
+        return Err(Error::Container("the bundle's name is hidden already"));
+    }
+    // A mistyped password would leave a name nothing can read.
+    seal::decrypt_from(clear.sealed()?, password)?;
+    let mut writer = bundle::Writer::new(output)?;
+    writer.name = Some(names::seal_name(password, name, neighbours)?);
+    std::io::copy(&mut clear.sealed()?, writer.sealed())
+        .map_err(|e| Error::Io(format!("cannot copy the bundle: {e}")))?;
+    writer.finish(&clear.token, &clear.ocsp)?;
+    Ok(())
+}
+
+/// Writes a copy of `bundle` with its hidden name replaced by `name`. The
+/// password must be the one that reads the old name. The encrypted part is
+/// copied as it is.
+pub fn write_renamed<R: Read + Seek, W: Write>(
+    bundle: R,
+    password: &str,
+    name: &str,
+    output: W,
+) -> Result<(), Error> {
+    let mut clear = bundle::Bundle::open(bundle)?;
+    let old = clear
+        .name
+        .take()
+        .ok_or(Error::Container("the bundle's name is not hidden"))?;
+    let old = [old];
+    if names::reveal_names(password, &old)?[0].is_none() {
+        return Err(Error::Decrypt);
+    }
+    let mut writer = bundle::Writer::new(output)?;
+    writer.name = Some(names::seal_name(password, name, &old)?);
+    std::io::copy(&mut clear.sealed()?, writer.sealed())
+        .map_err(|e| Error::Io(format!("cannot copy the bundle: {e}")))?;
+    writer.finish(&clear.token, &clear.ocsp)?;
+    Ok(())
+}
+
 /// Checks the token and the stored OCSP answers on the outside of a bundle.
 /// Needs no password, works offline and never reads the sealed part, so it is
 /// as quick for a large file as for a small one.
@@ -521,6 +572,37 @@ fn refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_hidden_and_changed_only_with_the_bundles_password() {
+        use std::io::Cursor;
+
+        let mut bundle = bundle::Writer::new(Vec::new()).unwrap();
+        let mut sealed = seal::encrypt_to(bundle.sealed(), "pw").unwrap();
+        sealed.write_all(b"content").unwrap();
+        sealed.finish().unwrap();
+        let plain = bundle.finish(b"token", &[b"answer".to_vec()]).unwrap();
+        let name_of = |bytes: &[u8]| {
+            let entry = sealed_name(Cursor::new(bytes)).unwrap().unwrap();
+            crate::reveal_names("pw", &[entry]).unwrap().remove(0)
+        };
+
+        let mut hidden = Vec::new();
+        let refused = write_hidden(Cursor::new(&plain), "typo", "a", &[], &mut hidden);
+        assert!(matches!(refused, Err(Error::Decrypt)) && hidden.is_empty());
+        write_hidden(Cursor::new(&plain), "pw", "a", &[], &mut hidden).unwrap();
+        assert_eq!(name_of(&hidden).as_deref(), Some("a"));
+        assert!(write_hidden(Cursor::new(&hidden), "pw", "b", &[], Vec::new()).is_err());
+
+        let mut renamed = Vec::new();
+        assert!(write_renamed(Cursor::new(&hidden), "typo", "b", Vec::new()).is_err());
+        write_renamed(Cursor::new(&hidden), "pw", "b", &mut renamed).unwrap();
+        assert_eq!(name_of(&renamed).as_deref(), Some("b"));
+
+        let clear = bundle::Bundle::open(Cursor::new(&renamed)).unwrap();
+        assert_eq!(clear.token, b"token");
+        assert_eq!(clear.ocsp, [b"answer".to_vec()]);
+    }
 
     #[test]
     fn names_a_note_after_its_bundle() {

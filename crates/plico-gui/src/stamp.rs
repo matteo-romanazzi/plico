@@ -98,7 +98,7 @@ fn target(folder: &Path, name: &str) -> Result<PathBuf, String> {
 
 /// The sealed names of the hidden plicos directly in `folder`, each with its
 /// file name.
-fn sealed_names(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+pub fn sealed_names(folder: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let entries = fs::read_dir(folder).map_err(|e| format!("cannot read the folder: {e}"))?;
     Ok(entries
         .filter_map(Result::ok)

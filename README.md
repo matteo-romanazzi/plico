@@ -73,7 +73,8 @@ A window for people who would rather not type commands. It is unfinished, and
 has its own download, `plico-desktop`.
 
 - **Works:** make a plico from notes and files, stamp it, open it, extract its
-  files, share a proof and check one. It can also hide a plico's file name, so
+  files, share a proof and check one, and make, rename and delete folders and
+  plicos (deleted ones go to the Recycle Bin). It can also hide a plico's file name, so
   that only its password shows it.
 - **Not yet:** a plico is only saved once you stamp it, so closing the window
   before that loses it. Newer certificate answers can only be fetched with

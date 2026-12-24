@@ -1,5 +1,19 @@
 // The right-click menu and the question asked before deleting.
 
+import { icon, type IconName } from "./icons";
+
+/** The picture beside each thing a menu can offer. */
+const pictures: Record<string, IconName> = {
+  Open: "open",
+  "Show in Explorer": "folderOpen",
+  Rename: "rename",
+  "Hide name": "eyeOff",
+  Delete: "remove",
+  Lock: "lockClosed",
+  Unlock: "lockOpen",
+  "Remove from list": "dismiss",
+};
+
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
 
@@ -11,6 +25,7 @@ export function showMenu(event: MouseEvent, items: [string, () => void][]) {
       const button = document.createElement("button");
       button.setAttribute("role", "menuitem");
       button.textContent = label;
+      if (label in pictures) button.prepend(icon(pictures[label]));
       button.onclick = () => {
         menu.hidden = true;
         run();

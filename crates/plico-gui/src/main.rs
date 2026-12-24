@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod access;
+mod files;
 mod stamp;
 
 use std::fs;
@@ -570,6 +571,12 @@ fn main() {
             stamp::stamp_plico,
             stamp::reveal_names,
             stamp::opens_any,
+            files::new_folder,
+            files::rename_entry,
+            files::rename_hidden,
+            files::hide_name,
+            files::delete_entry,
+            files::show_in_folder,
             stamp::keep_password,
             stamp::forget_password,
             set_unsaved

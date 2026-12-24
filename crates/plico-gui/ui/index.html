@@ -134,7 +134,7 @@
       <p id="delete-consequence"></p>
       <p class="row end">
         <button type="button" id="delete-no">Cancel</button>
-        <button type="button" id="delete-yes" class="danger">Delete</button>
+        <button type="button" id="delete-yes" class="danger" data-icon="remove">Delete</button>
       </p>
     </dialog>
 
@@ -142,11 +142,28 @@
       <form id="folder-fields" autocomplete="off">
         <h2>New folder</h2>
         <label>Name <input type="text" id="folder-name" /></label>
-        <p class="small">Mock-up: nothing is created on disk.</p>
+        <p class="small" id="folder-mock">Mock-up: nothing is created on disk.</p>
         <p class="row end">
           <span class="small" id="folder-problem" role="alert"></span>
           <button type="button" id="folder-cancel">Cancel</button>
           <button class="primary">Create</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="rename-dialog">
+      <form id="rename-fields" autocomplete="off">
+        <h2 id="rename-title">Rename</h2>
+        <p class="small" id="hide-about">
+          The file gets a random-looking name, and only the password shows the real one.
+          Backups or synced copies made earlier may still carry the old name.
+        </p>
+        <label id="rename-new">New name <input type="text" id="rename-name" /></label>
+        <label id="rename-secret">Password <input type="password" id="rename-password" autocomplete="off" /></label>
+        <p class="small" id="rename-problem" role="alert"></p>
+        <p class="row end">
+          <button type="button" id="rename-cancel">Cancel</button>
+          <button class="primary" id="rename-go">Rename</button>
         </p>
       </form>
     </dialog>
@@ -195,7 +212,7 @@
         <p class="small" id="names-problem" role="alert"></p>
         <p class="row end">
           <button type="button" id="names-cancel">Cancel</button>
-          <button class="primary" id="names-go">Unlock</button>
+          <button class="primary" id="names-go" data-icon="lockOpen">Unlock</button>
         </p>
       </form>
     </dialog>

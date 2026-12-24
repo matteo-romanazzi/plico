@@ -94,6 +94,18 @@ impl Access {
         )
     }
 
+    /// Something in a vault that may be renamed or deleted: not a vault itself.
+    pub fn changeable(&self, path: &Path) -> Result<(), String> {
+        let granted = self.granted();
+        only_if(
+            granted
+                .vaults
+                .iter()
+                .any(|vault| path != vault && within(path, vault))
+                && !granted.vaults.iter().any(|vault| within(vault, path)),
+        )
+    }
+
     /// A file that may be read: one chosen or dropped, or one in a vault.
     pub fn readable(&self, path: &Path) -> Result<(), String> {
         let granted = self.granted();
@@ -151,6 +163,10 @@ mod tests {
             assert!(access.readable(Path::new(outside)).is_err(), "{outside}");
         }
         assert!(access.writable_folder(Path::new("home/vault")).is_err());
+        assert!(access.changeable(Path::new("home/vault/a.plico")).is_ok());
+        for kept in ["home/vault", "home", "home/vault/../a"] {
+            assert!(access.changeable(Path::new(kept)).is_err(), "{kept}");
+        }
     }
 
     #[test]
