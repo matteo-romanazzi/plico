@@ -439,4 +439,80 @@ mod tests {
         assert!(verify(b"junk", &roots).is_err());
         assert!(verify(&DIGICERT[..200], &roots).is_err());
     }
+
+    // Tokens that are properly signed but must not count, from a throwaway
+    // authority: see `fixtures/forged/make.sh`.
+
+    macro_rules! forged {
+        ($name:literal) => {
+            verify(
+                include_bytes!(concat!("fixtures/forged/", $name, ".tst")),
+                &[include_bytes!("fixtures/forged/root.der").to_vec()],
+            )
+        };
+    }
+
+    /// Without this, every refusal below could be for the wrong reason.
+    #[test]
+    fn a_forged_authority_in_good_order_is_accepted() {
+        forged!("good").unwrap();
+    }
+
+    #[test]
+    fn a_signer_not_meant_only_for_time_stamping_is_refused() {
+        assert_eq!(
+            message(forged!("no-usage")),
+            "the signer certificate has no extended key usage"
+        );
+        let why = "the signer certificate is not critical for time stamping only";
+        assert_eq!(message(forged!("usage-not-critical")), why);
+        assert_eq!(message(forged!("extra-usage")), why);
+    }
+
+    #[test]
+    fn a_chain_that_does_not_hold_at_the_stamps_time_is_refused() {
+        let why = "the certificate chain is not trusted for time stamping at that time";
+        assert_eq!(message(forged!("short-lived")), why);
+        assert_eq!(message(forged!("not-yet-valid")), why);
+        assert_eq!(message(forged!("under-web-ca")), why);
+        assert_eq!(message(forged!("under-not-a-ca")), why);
+    }
+
+    #[test]
+    fn a_revoked_signer_or_an_unentitled_responder_is_refused() {
+        let verified = forged!("good").unwrap();
+        let signer = &verified.links[0];
+        signer
+            .check_revocation(include_bytes!("fixtures/forged/good.ocsp"))
+            .unwrap();
+        signer
+            .check_revocation(include_bytes!("fixtures/forged/delegated.ocsp"))
+            .unwrap();
+        assert!(matches!(
+            signer.check_revocation(include_bytes!("fixtures/forged/revoked.ocsp")),
+            Err(Error::Revoked)
+        ));
+        assert_eq!(
+            message(
+                signer.check_revocation(include_bytes!("fixtures/forged/not-a-responder.ocsp"))
+            ),
+            "the responder certificate is not issued by the issuer for OCSP"
+        );
+    }
+
+    #[test]
+    fn a_token_of_the_wrong_shape_is_refused() {
+        assert_eq!(
+            message(forged!("two-signers")),
+            "expected exactly one signer"
+        );
+        assert_eq!(
+            message(forged!("no-attributes")),
+            "the signature has no signed attributes"
+        );
+        assert_eq!(
+            message(forged!("no-certificate")),
+            "the signer's certificate is not in the token"
+        );
+    }
 }
