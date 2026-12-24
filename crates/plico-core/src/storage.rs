@@ -184,6 +184,7 @@ pub(crate) struct Extractor {
     folder: PathBuf,
     created_folder: bool,
     pending: Vec<(PathBuf, NamedTempFile)>,
+    from_others: bool,
 }
 
 impl Extractor {
@@ -192,7 +193,15 @@ impl Extractor {
             folder: folder.to_owned(),
             created_folder: false,
             pending: Vec::new(),
+            from_others: false,
         }
+    }
+
+    /// Marks the files as downloaded, so that Windows warns before running one.
+    /// For what someone else sent.
+    pub fn marked_as_downloaded(mut self) -> Self {
+        self.from_others = true;
+        self
     }
 
     /// Names the files and returns their paths.
@@ -206,10 +215,22 @@ impl Extractor {
             temporary
                 .persist_noclobber(&path)
                 .map_err(|e| Error::Io(format!("cannot write {}: {}", path.display(), e.error)))?;
+            if self.from_others {
+                mark_as_downloaded(&path);
+            }
             paths.push(path);
         }
         self.created_folder = false;
         Ok(paths)
+    }
+}
+
+/// Windows' "mark of the web". Best effort: only NTFS keeps it.
+fn mark_as_downloaded(path: &Path) {
+    if cfg!(windows) {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        let _ = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n");
     }
 }
 
@@ -301,6 +322,19 @@ mod tests {
         extractor.begin(&[info("a")]).unwrap();
         drop(extractor);
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn files_from_others_are_marked_as_downloaded() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut extractor = Extractor::new(directory.path()).marked_as_downloaded();
+        extractor.begin(&[info("a")]).unwrap();
+        extractor.data(0, b"1").unwrap();
+        let path = extractor.commit().unwrap().remove(0);
+        let mark = std::fs::read_to_string(format!("{}:Zone.Identifier", path.display())).unwrap();
+        assert!(mark.contains("ZoneId=3"));
+        assert_eq!(std::fs::read(path).unwrap(), b"1");
     }
 
     #[test]

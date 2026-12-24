@@ -15,6 +15,8 @@ pub enum Error {
     Revocation(&'static str),
     /// The ASiC-S container is malformed or unsupported.
     Container(&'static str),
+    /// A new bundle must not be sealed with an empty password.
+    EmptyPassword,
     /// Encryption failed.
     Encrypt,
     /// The password is wrong or the file is not a valid age file.
@@ -44,6 +46,7 @@ impl fmt::Display for Error {
             Error::Revoked => f.write_str("a certificate in the chain is REVOKED"),
             Error::Revocation(why) => write!(f, "revocation: {why}"),
             Error::Container(why) => write!(f, "container: {why}"),
+            Error::EmptyPassword => f.write_str("the password is empty"),
             Error::Encrypt => f.write_str("encryption failed"),
             Error::Decrypt => f.write_str("wrong password, or not an age file"),
             Error::ExcessiveWork => {

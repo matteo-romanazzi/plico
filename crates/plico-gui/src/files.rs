@@ -150,7 +150,10 @@ fn reveal(path: &Path) -> std::io::Result<()> {
 
     // Explorer wants backslashes only, and its own kind of quoting.
     let path: PathBuf = path.components().collect();
-    Command::new("explorer")
+    // By its full path: by name alone, one planted beside this program would
+    // be started instead.
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    Command::new(PathBuf::from(windows).join("explorer.exe"))
         .raw_arg(format!("/select,\"{}\"", path.display()))
         .spawn()
         .map(drop)

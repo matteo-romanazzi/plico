@@ -325,13 +325,26 @@ fn write(options: &Options) -> CliResult {
     saved(&output, &stamped)
 }
 
+/// Notepad by its full path: by name alone, one planted beside this program
+/// would be started instead.
+fn default_editor() -> String {
+    if cfg!(windows) {
+        let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        format!(r"{windows}\System32\notepad.exe")
+    } else {
+        "vi".to_owned()
+    }
+}
+
 fn run_editor(path: &Path) -> CliResult {
-    let command = std::env::var("VISUAL")
-        .or_else(|_| std::env::var("EDITOR"))
-        .unwrap_or_else(|_| if cfg!(windows) { "notepad" } else { "vi" }.to_owned());
-    let mut words = command.split_whitespace();
+    let command = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR"));
+    let mut words = match &command {
+        Ok(command) => command.split_whitespace().map(str::to_owned).collect(),
+        Err(_) => vec![default_editor()],
+    }
+    .into_iter();
     let program = words.next().ok_or("the editor command is empty")?;
-    let status = std::process::Command::new(program)
+    let status = std::process::Command::new(&program)
         .args(words)
         .arg(path)
         .status()
@@ -426,7 +439,12 @@ fn read_password(confirm: bool) -> Result<Zeroizing<String>, Box<dyn Error>> {
         ));
     }
 
-    let password = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    let mut password = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    // Asked again rather than failing, which would lose a note just written.
+    while confirm && password.is_empty() {
+        eprintln!("The password cannot be empty.");
+        password = Zeroizing::new(rpassword::prompt_password("Password: ")?);
+    }
     if confirm && *rpassword::prompt_password("Repeat password: ")? != *password {
         return Err("passwords do not match".into());
     }

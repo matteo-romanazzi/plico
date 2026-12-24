@@ -21,6 +21,10 @@ const MAX_WORK_FACTOR: u8 = 20;
 /// Encrypts what is written to the result into `output`. Call
 /// [`StreamWriter::finish`] at the end, or the file will not decrypt.
 pub fn encrypt_to<W: Write>(output: W, passphrase: &str) -> Result<StreamWriter<W>, Error> {
+    // It would open for anyone.
+    if passphrase.is_empty() {
+        return Err(Error::EmptyPassword);
+    }
     start(output, passphrase, WORK_FACTOR)
 }
 
@@ -71,6 +75,14 @@ mod tests {
         assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
         assert_eq!(open(&sealed, "pw").unwrap(), b"hello");
         assert!(matches!(open(&sealed, "other"), Err(Error::Decrypt)));
+    }
+
+    #[test]
+    fn an_empty_password_seals_nothing() {
+        assert!(matches!(
+            encrypt_to(Vec::new(), ""),
+            Err(Error::EmptyPassword)
+        ));
     }
 
     #[test]

@@ -34,7 +34,7 @@ pub fn extract_proof<R: Read + Seek>(
     trust: &Trust,
     folder: &Path,
 ) -> Result<(Checked, Vec<PathBuf>), Error> {
-    let mut extractor = Extractor::new(folder);
+    let mut extractor = Extractor::new(folder).marked_as_downloaded();
     let checked = walk(proof, trust, &mut extractor)?;
     Ok((checked, extractor.commit()?))
 }

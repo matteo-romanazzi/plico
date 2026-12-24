@@ -135,6 +135,15 @@ pub(crate) fn read_entry<R: Read + Seek>(
     Ok((name, data))
 }
 
+/// Whether `c` changes the direction text is shown in, which can make a
+/// program's name look like a document's.
+fn reorders_text(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 /// The data object sits at the root and must not shadow the fixed entries.
 pub(crate) fn check_name(name: &str) -> Result<(), Error> {
     let bad = name.is_empty()
@@ -142,6 +151,7 @@ pub(crate) fn check_name(name: &str) -> Result<(), Error> {
         || name.starts_with("META-INF")
         || name.contains(['/', '\\'])
         || name.contains(char::is_control)
+        || name.contains(reorders_text)
         || name == "."
         || name == "..";
     if bad {
@@ -160,6 +170,15 @@ mod tests {
         let mut writer = Writer::new(Vec::new(), name)?;
         writer.write_all(data).unwrap();
         writer.finish(token)
+    }
+
+    #[test]
+    fn names_that_could_be_shown_backwards_are_refused() {
+        // Shown as "invoice_exe.pdf" where the direction is obeyed.
+        assert!(check_name("invoice_\u{202e}fdp.exe").is_err());
+        assert!(check_name("a\u{2066}b").is_err());
+        // Right-to-left letters need no such characters.
+        check_name("\u{5de}\u{5e1}\u{5de}\u{5da}.pdf").unwrap();
     }
 
     #[test]
