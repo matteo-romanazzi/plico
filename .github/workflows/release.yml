@@ -119,25 +119,30 @@ jobs:
           exe="target/$TARGET/release/plico"
           [ -f "$exe.exe" ] && exe="$exe.exe"
           "$exe" --help
+      # One archive for the command line and one for the window.
       - name: Package
         run: |
-          name="plico-$TAG-${{ matrix.name }}"
-          mkdir "$name"
-          cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
-          if [ -f "target/$TARGET/release/plico.exe" ]; then
-            cp "target/$TARGET/release/plico.exe" "$name/"
-            cp "target/$TARGET/release/plico-gui.exe" "$name/plico-desktop.exe"
-            7z a -tzip "$name.zip" "$name" > /dev/null
-            archive="$name.zip"
-          else
-            cp "target/$TARGET/release/plico" "$name/"
-            cp "target/$TARGET/release/plico-gui" "$name/plico-desktop"
-            tar -czf "$name.tar.gz" "$name"
-            archive="$name.tar.gz"
-          fi
-          sha256sum "$archive" > "$archive.sha256"
           mkdir dist
-          mv "$archive" "$archive.sha256" dist/
+          exe=""
+          [ -f "target/$TARGET/release/plico.exe" ] && exe=".exe"
+          # package <download name> <built binary> <name in the archive>
+          package() {
+            name="$1-$TAG-${{ matrix.name }}"
+            mkdir "$name"
+            cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
+            cp "target/$TARGET/release/$2$exe" "$name/$3$exe"
+            if [ -n "$exe" ]; then
+              7z a -tzip "$name.zip" "$name" > /dev/null
+              archive="$name.zip"
+            else
+              tar -czf "$name.tar.gz" "$name"
+              archive="$name.tar.gz"
+            fi
+            sha256sum "$archive" > "$archive.sha256"
+            mv "$archive" "$archive.sha256" dist/
+          }
+          package plico-cli plico plico
+          package plico-desktop plico-gui plico-desktop
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
@@ -181,11 +186,11 @@ jobs:
 
           ## Download
 
-          Each download holds two programs:
+          There are two separate downloads:
 
-          - `plico-desktop`: the window. Start it like any other program. It is
-            new and still unfinished.
-          - `plico`: the command line. Run `plico --help` in a terminal.
+          - **`plico-desktop`**: the window. Start it like any other program. It
+            is new and still unfinished.
+          - **`plico-cli`**: the command line. Run `plico --help` in a terminal.
 
           Pick your system:
 

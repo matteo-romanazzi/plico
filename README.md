@@ -21,7 +21,7 @@ password and gets an independent authority to postmark them with the date.
 
 ## Quickstart
 
-These steps use the terminal. Download it from the
+These steps use the terminal. Download `plico-cli` from the
 [releases page](https://github.com/matteo-romanazzi/plico/releases) (Windows
 `.zip` or Linux `.tar.gz`) and extract it. On other systems, install
 [Rust](https://rustup.rs) and run `cargo build --release -p plico-cli`.
@@ -67,7 +67,7 @@ Plico never overwrites an existing file.
 ## Desktop window (work in progress)
 
 A window for people who would rather not type commands. It is unfinished, and
-comes in the downloads as `plico-desktop`, next to the command-line tool.
+has its own download, `plico-desktop`.
 
 - **Works:** make a plico from notes and files, stamp it, open it, extract its
   files, share a proof and check one.
