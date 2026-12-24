@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ocsp::Revocation;
 use crate::package::{Discard, FileInfo, InputFile, Sink};
+use crate::providers;
 use crate::sha256::HashingWriter;
 use crate::storage::Extractor;
 use crate::timestamp::TimestampToken;
@@ -15,6 +16,7 @@ use crate::{Error, asic, bundle, net, package, seal, timestamp, verify as signat
 /// How to stamp.
 pub struct StampConfig {
     /// Address of an RFC 3161 timestamp authority.
+    /// The authority's URL, or the `id` of one of the [`crate::PROVIDERS`].
     pub tsa_url: String,
     pub trust: Trust,
     /// Whether to ask the OCSP responders about the certificate chain.
@@ -167,7 +169,7 @@ pub fn stamp<W: Write>(
 ) -> Result<Stamped, Error> {
     let roots = config.trust.roots()?;
     assemble(files, password, output, |hash| {
-        let token = net::request_token(&config.tsa_url, hash)?;
+        let token = net::request_token(providers::url_of(&config.tsa_url), hash)?;
         let verified =
             signature::verify(token.der(), &roots).map_err(|e| Error::Refused(Box::new(e)))?;
 
@@ -337,7 +339,7 @@ pub fn extract<R: Read + Seek>(
     Ok((checked, extractor.commit()?))
 }
 
-fn unseal<R: Read + Seek>(
+pub(crate) fn unseal<R: Read + Seek>(
     input: R,
     password: &str,
     trust: &Trust,
@@ -357,9 +359,18 @@ fn unseal<R: Read + Seek>(
         ));
     }
     let scan = package::scan(&mut asic.data()?, sink)?;
+    conclude(&token, &ocsp, scan, &roots)
+}
 
-    let token = TimestampToken::from_der(&token, scan.sha256)?;
-    let (signature, certificates) = judge(token.der(), &ocsp, &roots);
+/// Checks a token against the package that was read, and what is stored with it.
+pub(crate) fn conclude(
+    token: &[u8],
+    ocsp: &[Vec<u8>],
+    scan: package::Scan,
+    roots: &[Vec<u8>],
+) -> Result<Checked, Error> {
+    let token = TimestampToken::from_der(token, scan.sha256)?;
+    let (signature, certificates) = judge(token.der(), ocsp, roots);
     Ok(Checked {
         sha256: *token.hash(),
         files: scan.files,

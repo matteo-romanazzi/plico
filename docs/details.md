@@ -34,6 +34,20 @@ now. Existing standards already have those, so Plico spends its effort on making
 them easy to use. A `.plico` file is a plain zip of standard parts, and a proof
 does not depend on Plico still being around.
 
+## Why Rust
+
+Plico is built with interoperability in mind: open standards let other tools
+read what it makes, and Rust lets other languages reuse how it makes it.
+
+- **A systems language:** it compiles to native code with no runtime to install,
+  and controls memory closely enough to stream files of any size.
+- **Memory safe:** the compiler rules out whole classes of bugs, which matters for
+  a program that reads files from other people. Plico's own code has no `unsafe`
+  blocks; some of its dependencies do.
+- **Usable from other languages:** the core is a library, and Rust can expose it
+  through a foreign function interface (FFI), so that apps written in other
+  languages can share one implementation. Plico has no FFI bindings yet.
+
 ## Network access
 
 | Command | Contacts |
@@ -102,7 +116,8 @@ If the authority's certificate chain needs intermediates, add
   certificate expires.
 
 Roots come from your operating system's trust store (on Windows also the
-machine-wide and auto-updated stores), or only from the certificates in
+machine-wide and auto-updated stores) and the two certificates Plico ships (see
+[Authorities tried](#authorities-tried)), or only from the certificates in
 `--ca <file>` (PEM or DER) if you give it, which is how a private authority is
 trusted. `stamp` writes nothing if the reply does not check
 out. `verify` still writes the files with `--extract`, but exits with an error.
@@ -118,11 +133,11 @@ the issuer's signature, which certificate each is about, and that the status is
 "good". So it keeps working after the certificates expire. If any certificate is
 revoked, `stamp` writes nothing.
 
-**The catch: caching.** An answer proves the certificate was good at the time
-the answer was produced. Responders such as DigiCert's serve answers produced up
-to a day earlier, so right after a stamp the stored answer usually **predates**
-the stamp. It is genuine, but it does not prove the certificate was not
-revoked at the stamp. `stamp` and `verify` say so and by how much. Run
+**Cached answers.** An answer shows the certificate was good at the time it was
+issued. Responders cache their answers (DigiCert's have been more than a day
+old), so right after a stamp the stored one is usually from a little before it.
+That is normal. `stamp` and `verify` show by how much. For an answer issued after
+the stamp, run
 
 ```bash
 plico upgrade note.txt.plico
@@ -138,33 +153,40 @@ for certificate authorities it can be far less often.
 Answers signed by the issuer or by a responder certificate it issued are
 accepted. Not covered: revocation lists (CRLs), the ESS `signingCertificateV2` binding, and
 whether the authority is a **qualified** one under eIDAS. A trusted root does not make a
-stamp legally qualified. The time is the authority's claim.
+stamp legally qualified. The time is the one the authority states.
 
 ## Authorities tried
 
-Tried on 2026-12-06 with a throwaway file (only its SHA-256 was sent); DigiCert
-again on 2026-12-11. The revocation column describes the signer's certificate:
-only DigiCert has been tried since Plico began checking every certificate below
-the root. This is what happened, not an endorsement, and authorities change.
+`plico providers` prints the ones that worked without an account or a fee. They
+were tried on 2026-12-17 with a random file (only a SHA-256 was sent). This is
+what happened, not an endorsement, and authorities change.
 
-| Authority | Signature | Revocation answer |
-|---|---|---|
-| DigiCert `timestamp.digicert.com` | verified (RSA) | stored; cached, predates the stamp |
-| Sectigo `timestamp.sectigo.com` (also served at Entrust's address) | verified | stored; cached, predates the stamp |
-| GlobalSign `timestamp.globalsign.com/tsa/r6advanced1` | verified | stored, delegated responder; predates the stamp |
-| SSL.com `ts.ssl.com` | verified (ECDSA) | none: the certificate names no responder |
-| Microsoft `timestamp.acs.microsoft.com` | verified | none: the certificate names no responder |
-| Certum `time.certum.pl` | verified | not stored: Certum's responder answers "unknown" for its own certificate (OpenSSL gets the same) |
-| Apple `timestamp.apple.com/ts01` | **refused**: signs with SHA-1 | n/a |
-| FreeTSA `freetsa.org/tsr` | **refused**: ECDSA with SHA-512 is not supported by our crypto backend | n/a |
+| Authority | Revocation answers stored |
+|---|---|
+| APED `timestamp.aped.gov.gr/qtss` | signer; the intermediate names no responder |
+| Cartão de Cidadão `ts.cartaodecidadao.pt/tsa/server` | signer |
+| Certum `time.certum.pl` | intermediate; the responder answers "unknown" for the signer |
+| DigiCert `timestamp.digicert.com` | whole chain |
+| GlobalSign `timestamp.globalsign.com/tsa/r6advanced1` | whole chain |
+| Microsoft `timestamp.acs.microsoft.com` | none: no responder named |
+| Sectigo `timestamp.sectigo.com` | whole chain |
+| SSL.com `ts.ssl.com` | none: no responder named |
 
-None of these is a qualified authority. Apple and FreeTSA are refused with a
-specific message, not a generic failure.
+Refused, as tried on 2026-12-06: Apple `timestamp.apple.com/ts01` signs with
+SHA-1, and FreeTSA `freetsa.org/tsr` uses ECDSA with SHA-512, which the crypto
+backend does not support.
+
+Windows does not trust APED's or Cartão de Cidadão's certificates, so Plico
+ships them and trusts them beside the system's roots: the APED Global Root CA,
+and Portugal's "EC de Assinatura Digital Qualificada do Cartão de Cidadão
+0018". The latter is an issuing CA, not a root, so its own revocation is not
+checked, and a signer under another issuer is not covered. `--ca` replaces all
+of these with the certificates you give.
 
 ## Known limitations
 
-- Revocation: OCSP only, no CRLs. A cached answer may predate the stamp until
-  `plico upgrade`. Certificates without an OCSP address, or whose responder does
+- Revocation: OCSP only, no CRLs. A cached answer may be from before the stamp
+  until `plico upgrade`. Certificates without an OCSP address, or whose responder does
   not know them, leave no revocation evidence.
   Nothing is re-timestamped, so the stored answers' own signatures will age.
 - Up to 256 files per bundle, and no folders. Files are streamed, so their size

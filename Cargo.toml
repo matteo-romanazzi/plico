@@ -2,6 +2,7 @@
 members = [
     "crates/plico-core",
     "crates/plico-cli",
+    "crates/plico-gui",
 ]
 resolver = "3"
 

@@ -8,6 +8,22 @@ use crate::ops::{
     Certificate, Checked, Postmark, StampRevocation, Stamped, StoredRevocation, Upgrade,
     UpgradeRevocation,
 };
+use crate::providers::Provider;
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "{}: {}", self.id, self.name)?;
+        writeln!(f, "  url          {}", self.url)?;
+        writeln!(f, "  revocation   {}", self.revocation)?;
+        if self.certificate.is_some() {
+            writeln!(f, "  certificate  comes with Plico")?;
+        }
+        if let Some(limit) = self.limit {
+            writeln!(f, "  limit        {limit}")?;
+        }
+        Ok(())
+    }
+}
 
 fn signature(f: &mut fmt::Formatter<'_>, signer: &str) -> fmt::Result {
     // The subject comes from a certificate, so print it escaped.
@@ -32,12 +48,12 @@ fn revocation(f: &mut fmt::Formatter<'_>, revocation: &Revocation, fresh: bool) 
     } else {
         writeln!(
             f,
-            "            but that is {} BEFORE the stamp (the responder serves cached answers),",
+            "            issued {} before the stamp, as responders cache their answers;",
             span(-revocation.seconds_after_stamp)
         )?;
         writeln!(
             f,
-            "            so it does not yet prove anything about the stamp: upgrade the bundle later"
+            "            upgrading later can add one issued after the stamp"
         )
     }
 }
@@ -93,7 +109,7 @@ fn span(seconds: i64) -> String {
 
 impl fmt::Display for Stamped {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "time       {} (authority's claim)", self.time)?;
+        writeln!(f, "time       {} (as stated by the authority)", self.time)?;
         signature(f, &self.signer)?;
         for certificate in &self.certificates {
             about(f, certificate)?;
@@ -124,7 +140,7 @@ impl fmt::Display for Checked {
             writeln!(f, "file       {:?}, {} bytes", file.name, file.size)?;
         }
         hash(f, &self.sha256)?;
-        writeln!(f, "time       {} (authority's claim)", self.time)?;
+        writeln!(f, "time       {} (as stated by the authority)", self.time)?;
         writeln!(
             f,
             "the token covers every file and the timestamp salt, and matches the plaintext copy"
@@ -136,12 +152,9 @@ impl fmt::Display for Checked {
 impl fmt::Display for Postmark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         hash(f, &self.sha256)?;
-        writeln!(f, "time       {} (authority's claim)", self.time)?;
+        writeln!(f, "time       {} (as stated by the authority)", self.time)?;
         judgement(f, &self.signature, &self.certificates)?;
-        writeln!(
-            f,
-            "NOT checked: that the sealed file is the one stamped (that needs the password)"
-        )
+        writeln!(f, "the password is needed to also check the files inside")
     }
 }
 
