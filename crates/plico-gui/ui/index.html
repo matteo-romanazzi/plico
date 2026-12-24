@@ -14,6 +14,7 @@
       <button id="example-vault" data-icon="sparkle" hidden>Example folders</button>
       <span class="space"></span>
       <button data-screen="open" data-icon="verify">Verify</button>
+      <button id="open-settings" data-icon="settings">Settings</button>
       <p class="small" id="version"></p>
     </nav>
 
@@ -224,6 +225,31 @@
         <p class="row end">
           <button type="button" id="names-cancel">Cancel</button>
           <button class="primary" id="names-go" data-icon="lockOpen">Unlock</button>
+        </p>
+      </form>
+    </dialog>
+
+    <dialog id="settings-dialog">
+      <form method="dialog">
+        <h2>Settings</h2>
+        <label>Lock unlocked folders after
+          <select id="lock-after">
+            <option value="1">1 minute</option>
+            <option value="5">5 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+            <option value="60">1 hour</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="hide-by-default" /> Hide the names of new plicos</label>
+        <p class="small" id="settings-portable"></p>
+        <p class="small">
+          Kept in <span id="settings-file"></span>. It lists your folders, so anyone who can
+          read it learns where your plicos are. No password or hidden name is saved.
+        </p>
+        <p class="row end">
+          <span class="small" id="settings-problem" role="alert"></span>
+          <button type="button" id="settings-close">Close</button>
         </p>
       </form>
     </dialog>

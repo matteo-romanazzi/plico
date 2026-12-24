@@ -123,6 +123,7 @@ button.danger:not(:disabled):hover { background: #a52315; }
 .danger-note { font-size: 14px; border-width: 2px; border-color: #c42b1c; background: light-dark(#fde7e5, #5a1d18); }
 .danger-note strong { display: block; font-size: 16px; }
 #delete-consequence { margin: 0; }
+#settings-file { user-select: text; overflow-wrap: anywhere; }
 #delete-copy { display: flex; align-items: center; gap: 8px; align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; text-align: left; font-weight: 600; }
 #new-secret { display: flex; flex-direction: column; gap: 10px; }
 div.empty .row { justify-content: center; }

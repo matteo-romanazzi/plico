@@ -4,8 +4,6 @@
 //! limits what a flaw in showing them could touch.
 
 use std::collections::HashSet;
-use std::fs;
-use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -17,8 +15,6 @@ pub struct Access(Mutex<Granted>);
 #[derive(Default)]
 struct Granted {
     vaults: Vec<PathBuf>,
-    /// Where the list of vaults is kept from one run to the next.
-    list: Option<PathBuf>,
     /// Files that may be read.
     files: HashSet<PathBuf>,
     /// Folders that files may be written into.
@@ -44,32 +40,23 @@ impl Access {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the vaults kept in `list`, and keeps them there from now on.
-    pub fn load(&self, list: PathBuf) {
-        let mut granted = self.granted();
-        granted.vaults = fs::read(&list)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        granted.list = Some(list);
+    pub fn set_vaults(&self, vaults: Vec<PathBuf>) {
+        self.granted().vaults = vaults;
     }
 
     pub fn vaults(&self) -> Vec<PathBuf> {
         self.granted().vaults.clone()
     }
 
-    pub fn add_vault(&self, folder: PathBuf) -> Result<(), String> {
+    pub fn add_vault(&self, folder: PathBuf) {
         let mut granted = self.granted();
         if !granted.vaults.contains(&folder) {
             granted.vaults.push(folder);
         }
-        save(&granted).map_err(|e| format!("cannot remember the folder: {e}"))
     }
 
-    pub fn remove_vault(&self, folder: &Path) -> Result<(), String> {
-        let mut granted = self.granted();
-        granted.vaults.retain(|vault| vault != folder);
-        save(&granted).map_err(|e| format!("cannot forget the folder: {e}"))
+    pub fn remove_vault(&self, folder: &Path) {
+        self.granted().vaults.retain(|vault| vault != folder);
     }
 
     pub fn allow_file(&self, path: &Path) {
@@ -123,16 +110,6 @@ impl Access {
     }
 }
 
-fn save(granted: &Granted) -> io::Result<()> {
-    let Some(list) = &granted.list else {
-        return Ok(());
-    };
-    if let Some(folder) = list.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    fs::write(list, serde_json::to_vec(&granted.vaults)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,7 +132,7 @@ mod tests {
     #[test]
     fn a_vault_opens_what_is_inside_it_and_no_more() {
         let access = Access::default();
-        access.add_vault("home/vault".into()).unwrap();
+        access.add_vault("home/vault".into());
         for inside in ["home/vault", "home/vault/a/b.plico"] {
             assert!(access.readable(Path::new(inside)).is_ok(), "{inside}");
         }
@@ -167,20 +144,5 @@ mod tests {
         for kept in ["home/vault", "home", "home/vault/../a"] {
             assert!(access.changeable(Path::new(kept)).is_err(), "{kept}");
         }
-    }
-
-    #[test]
-    fn vaults_are_remembered() {
-        let directory = tempfile::tempdir().unwrap();
-        let list = directory.path().join("settings/vaults.json");
-        let first = Access::default();
-        first.load(list.clone());
-        first.add_vault("one".into()).unwrap();
-        first.add_vault("two".into()).unwrap();
-        first.remove_vault(Path::new("one")).unwrap();
-
-        let second = Access::default();
-        second.load(list);
-        assert_eq!(second.vaults(), [PathBuf::from("two")]);
     }
 }

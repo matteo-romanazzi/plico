@@ -14,6 +14,8 @@ The first version.
   stamp it.
 - In the window: new folders, renaming, permanent deleting, and
   showing a plico or folder in Explorer.
+- A Settings screen in the window, which is portable: everything it remembers
+  stays in a `plico-data` folder beside the program.
 - In the window, a plico's file name can be hidden, when making it or later, so
   that only its password shows it.
 

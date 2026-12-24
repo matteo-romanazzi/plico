@@ -76,6 +76,9 @@ has its own download, `plico-desktop`.
   files, share a proof and check one, and make, rename and delete folders and
   plicos (deleting is permanent). It can also hide a plico's file name, so
   that only its password shows it.
+- **Portable:** everything it remembers is kept in a `plico-data` folder beside
+  the program, so it can live on a USB stick. Take that folder along when you
+  move or update it.
 - **Not yet:** a plico is only saved once you stamp it, so closing the window
   before that loses it. Newer certificate answers can only be fetched with
   `plico upgrade`.

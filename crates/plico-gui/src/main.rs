@@ -9,6 +9,7 @@
 
 mod access;
 mod files;
+mod settings;
 mod stamp;
 
 use std::fs;
@@ -22,8 +23,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use plico_core::Trust;
 use serde::Serialize;
+use settings::Settings;
 use stamp::Passwords;
-use tauri::{DragDropEvent, Manager, State, WebviewWindow, WindowEvent};
+use tauri::{DragDropEvent, Manager, State, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons};
 use zeroize::Zeroizing;
 
@@ -425,8 +427,13 @@ fn vaults(access: State<'_, Access>) -> Vec<PathBuf> {
 }
 
 #[tauri::command]
-fn remove_vault(access: State<'_, Access>, folder: PathBuf) -> Result<(), String> {
-    access.remove_vault(&folder)
+fn remove_vault(
+    access: State<'_, Access>,
+    settings: State<'_, Settings>,
+    folder: PathBuf,
+) -> Result<(), String> {
+    access.remove_vault(&folder);
+    settings.set_folders(&access.vaults())
 }
 
 // The dialogs below block, so their commands are async: that keeps them off the
@@ -437,6 +444,7 @@ fn remove_vault(access: State<'_, Access>, folder: PathBuf) -> Result<(), String
 async fn add_vault(
     window: WebviewWindow,
     access: State<'_, Access>,
+    settings: State<'_, Settings>,
 ) -> Result<Option<PathBuf>, String> {
     let Some(folder) = window
         .dialog()
@@ -447,7 +455,8 @@ async fn add_vault(
         return Ok(None);
     };
     let folder = chosen(folder)?;
-    access.add_vault(folder.clone())?;
+    access.add_vault(folder.clone());
+    settings.set_folders(&access.vaults())?;
     Ok(Some(folder))
 }
 
@@ -546,13 +555,27 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Access::default())
         .manage(Passwords::default())
+        .manage(Settings::default())
         .setup(|app| {
-            let settings = app.path().app_config_dir()?;
-            app.state::<Access>().load(settings.join("vaults.json"));
+            let portable = settings::portable();
+            let (base, directory) = match &portable {
+                Some((base, data)) => (Some(base.clone()), data.clone()),
+                None => (None, app.path().app_config_dir()?),
+            };
+            settings::open(&app.state(), &app.state(), &directory, base);
+            // Made here, so that a portable window keeps its browser files with it.
+            let config = app.config().app.windows[0].clone();
+            let mut window = WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            if portable.is_some() {
+                window = window.data_directory(directory.join("webview"));
+            }
+            window.build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             version,
+            settings::settings,
+            settings::set_preferences,
             authorities,
             list_folder,
             read_image,

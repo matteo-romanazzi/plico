@@ -19,6 +19,7 @@ import {
   type Draft,
 } from "./draft";
 import { decorate } from "./icons";
+import { preferences, savePreferences, setUpPreferences } from "./preferences";
 import { isUnlocked, onSession, secondsLeft, unlock } from "./session";
 import { notePdf } from "./note-pdf";
 import { addDraft, currentVault, destination, nameTaken, saved, setUpVaults } from "./vault";
@@ -30,9 +31,6 @@ type Authority = {
   revocation: string;
   limit: string | null;
 };
-
-/** Where the authority's address is remembered. No password is ever saved. */
-const TSA_KEY = "tsa";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
   document.getElementById(id) as T;
@@ -150,7 +148,7 @@ function askNew() {
   $("new-known").hidden = typed;
   // Only a file on disk has a name to hide.
   $("new-hide").hidden = $("new-hide-note").hidden = !currentVault()!.real;
-  $<HTMLInputElement>("new-hidden").checked = false;
+  $<HTMLInputElement>("new-hidden").checked = preferences.hide_names;
   newDialog.showModal();
 }
 $("new-plico").onclick = askNew;
@@ -342,14 +340,17 @@ async function setUpAuthorities() {
         `Revocation: ${found.revocation}.${limit} ` +
         `Tried on ${checked}; authorities change. Being listed is not an endorsement.`;
     }
-    localStorage.setItem(TSA_KEY, tsa.value);
   };
+  const remember = () =>
+    void savePreferences({ authority: tsa.value }).catch((error) => notice(String(error)));
   select.onchange = () => {
     tsa.value = select.value;
     changed();
+    remember();
   };
   tsa.oninput = changed;
-  tsa.value = localStorage.getItem(TSA_KEY) ?? "";
+  tsa.onchange = remember;
+  tsa.value = preferences.authority;
   changed();
 }
 
@@ -367,7 +368,7 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-void setUpAuthorities();
+void setUpPreferences(notice).then(setUpAuthorities);
 void invoke<string>("version").then((version) => ($("version").textContent = `Version ${version}`));
 void getCurrentWebview().onDragDropEvent(({ payload }) => {
   document.body.classList.toggle(
