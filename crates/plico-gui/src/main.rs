@@ -312,22 +312,24 @@ fn password_of(
 #[tauri::command]
 async fn proof_file(
     access: State<'_, Access>,
+    passwords: State<'_, Passwords>,
     proof: PathBuf,
     roots: Option<PathBuf>,
     index: usize,
     number: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
-    // Reading one file of a plico needs the core change on another branch.
-    if number.is_some() {
-        return Err("A file in a plico cannot be previewed yet. Use Extract all.".into());
-    }
+    let password = password_of(&passwords, number)?;
     access.readable(&proof)?;
     allowed_roots(&access, roots.as_deref())?;
     background(move || {
         let trust = trust_of(roots.as_deref())?;
-        plico_core::read_proof_file(reader(&proof)?, &trust, index, MAX_PREVIEW)
-            .map(tauri::ipc::Response::new)
-            .map_err(|e| e.to_string())
+        let input = reader(&proof)?;
+        match &password {
+            Some(password) => plico_core::read_file(input, password, &trust, index, MAX_PREVIEW),
+            None => plico_core::read_proof_file(input, &trust, index, MAX_PREVIEW),
+        }
+        .map(tauri::ipc::Response::new)
+        .map_err(|e| e.to_string())
     })
     .await
 }

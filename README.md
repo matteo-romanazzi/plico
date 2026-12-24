@@ -21,7 +21,7 @@ password and gets an independent authority to postmark them with the date.
 
 ## Quickstart
 
-Plico runs in a terminal for now. Download it from the
+These steps use the terminal. Download it from the
 [releases page](https://github.com/matteo-romanazzi/plico/releases) (Windows
 `.zip` or Linux `.tar.gz`) and extract it. On other systems, install
 [Rust](https://rustup.rs) and run `cargo build --release -p plico-cli`.
@@ -63,6 +63,27 @@ plico write --tsa digicert -o note.txt.plico
 ```
 
 Plico never overwrites an existing file.
+
+## Desktop window (work in progress)
+
+A window for people who would rather not type commands. It is unfinished and not
+part of any download yet.
+
+- **Works:** make a plico from notes and files, stamp it, open it, extract its
+  files, share a proof and check one.
+- **Not yet:** a plico is only saved once you stamp it, so closing the window
+  before that loses it. Newer certificate answers can only be fetched with
+  `plico upgrade`.
+
+To try it, install [Rust](https://rustup.rs) and [Node.js](https://nodejs.org),
+then run this inside the repository (it has been built on Windows):
+
+```bash
+cd crates/plico-gui
+npm ci
+npm run build
+cargo run
+```
 
 ## Good to know
 
