@@ -11,6 +11,50 @@ env:
   TAG: ${{ github.ref_name }}
 
 jobs:
+  # Everything a pull request skips. No cache: a release is compiled from scratch.
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+      - name: Install the window's system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the window's screens
+        working-directory: crates/plico-gui
+        run: |
+          npm ci
+          npm run build
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Linux'
+        with:
+          go-version-file: conformance/agetool/go.mod
+          cache: false
+      - name: Conformance
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked -p plico-cli
+          PLICO="$PWD/target/debug/plico" bash conformance/layer1.sh
+
   build:
     name: Build (${{ matrix.name }})
     strategy:
@@ -87,11 +131,13 @@ jobs:
 
   release:
     name: Draft release
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      # For CHANGELOG.md. It goes first, as checking out clears the folder.
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -101,18 +147,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          cat > notes.md <<'NOTES'
-          **Not audited.** The code has not been independently reviewed, and
-          Plico is not a qualified timestamp service. Read the known limitations
-          in the README before relying on it.
+          # This version's part of the changelog. A test tag such as
+          # v0.1.0-test-ci uses the one for 0.1.0.
+          version=${TAG#v}
+          version=${version%%-*}
+          awk -v heading="## [$version]" '
+            index($0, "## [") == 1 { inside = index($0, heading) == 1; next }
+            inside
+          ' CHANGELOG.md > changes.md
+          if ! grep -q '[^[:space:]]' changes.md; then
+            echo "CHANGELOG.md has nothing for $version" >&2
+            exit 1
+          fi
+          cat > download.md <<'NOTES'
+          **Prove what you had, and when, without showing it to anyone.** Plico
+          seals your files with your password and gets an independent authority to
+          postmark them with the date.
 
-          Downloads are command-line tools. Check the `.sha256` file next to each
-          archive, extract it, and run `plico --help` in a terminal.
+          ## Download
 
-          - **Windows x86_64** (`.zip`): the binary is not code-signed, so Windows
-            may warn before running it.
-          - **Linux x86_64** (`.tar.gz`): built on Ubuntu 22.04 (glibc 2.35 or
-            newer).
+          This is the command-line version, for use in a terminal.
+
+          - **Windows** (`.zip`, 64-bit): Windows may warn you, because the
+            program is not code-signed.
+          - **Linux** (`.tar.gz`, 64-bit): needs glibc 2.35 or newer, as in
+            Ubuntu 22.04.
+
+          Extract the archive and run `plico --help`. The `.sha256` file next to
+          each download lets you check that it arrived intact.
+
+          ## What's in this version
           NOTES
+          cat download.md changes.md > notes.md
           gh release create "$TAG" dist/* --draft --prerelease --verify-tag \
             --title "Plico $TAG" --notes-file notes.md
