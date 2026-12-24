@@ -34,6 +34,20 @@ now. Existing standards already have those, so Plico spends its effort on making
 them easy to use. A `.plico` file is a plain zip of standard parts, and a proof
 does not depend on Plico still being around.
 
+## Why Rust
+
+Plico is built with interoperability in mind: open standards let other tools
+read what it makes, and Rust lets other languages reuse how it makes it.
+
+- **A systems language:** it compiles to native code with no runtime to install,
+  and controls memory closely enough to stream files of any size.
+- **Memory safe:** the compiler rules out whole classes of bugs, which matters for
+  a program that reads files from other people. Plico's own code has no `unsafe`
+  blocks; some of its dependencies do.
+- **Usable from other languages:** the core is a library, and Rust can expose it
+  through a foreign function interface (FFI), so that apps written in other
+  languages can share one implementation. Plico has no FFI bindings yet.
+
 ## Network access
 
 | Command | Contacts |
@@ -119,11 +133,11 @@ the issuer's signature, which certificate each is about, and that the status is
 "good". So it keeps working after the certificates expire. If any certificate is
 revoked, `stamp` writes nothing.
 
-**The catch: caching.** An answer proves the certificate was good at the time
-the answer was produced. Responders such as DigiCert's serve answers produced up
-to a day earlier, so right after a stamp the stored answer usually **predates**
-the stamp. It is genuine, but it does not prove the certificate was not
-revoked at the stamp. `stamp` and `verify` say so and by how much. Run
+**Cached answers.** An answer shows the certificate was good at the time it was
+issued. Responders cache their answers (DigiCert's have been more than a day
+old), so right after a stamp the stored one is usually from a little before it.
+That is normal. `stamp` and `verify` show by how much. For an answer issued after
+the stamp, run
 
 ```bash
 plico upgrade note.txt.plico
@@ -139,7 +153,7 @@ for certificate authorities it can be far less often.
 Answers signed by the issuer or by a responder certificate it issued are
 accepted. Not covered: revocation lists (CRLs), the ESS `signingCertificateV2` binding, and
 whether the authority is a **qualified** one under eIDAS. A trusted root does not make a
-stamp legally qualified. The time is the authority's claim.
+stamp legally qualified. The time is the one the authority states.
 
 ## Authorities tried
 
@@ -171,8 +185,8 @@ of these with the certificates you give.
 
 ## Known limitations
 
-- Revocation: OCSP only, no CRLs. A cached answer may predate the stamp until
-  `plico upgrade`. Certificates without an OCSP address, or whose responder does
+- Revocation: OCSP only, no CRLs. A cached answer may be from before the stamp
+  until `plico upgrade`. Certificates without an OCSP address, or whose responder does
   not know them, leave no revocation evidence.
   Nothing is re-timestamped, so the stored answers' own signatures will age.
 - Up to 256 files per bundle, and no folders. Files are streamed, so their size

@@ -44,10 +44,9 @@ Right after stamping, the issuer of each certificate in the authority's chain,
 below the root, is asked whether that certificate is still good (OCSP). The
 signed answers are stored in the bundle as ocsp-0.der, ocsp-1.der and so on, in
 the clear; they say nothing about your file. verify checks them offline. A
-responder may hand back a cached answer produced BEFORE your stamp, which is
-genuine but does not prove the certificate was good at that moment. upgrade (no
-password needed) asks again and keeps any newer answer; how soon there is one is
-up to the responder. --no-ocsp skips the step.
+responder may hand back a cached answer issued shortly before your stamp; that
+is normal. upgrade (no password needed) can later add one issued after it; how
+soon there is one is up to the responder. --no-ocsp skips the step.
 
 The token's signature is checked against your operating system's trusted roots
 and the certificates that come with Plico for the listed providers, or only

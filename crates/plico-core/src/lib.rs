@@ -46,7 +46,7 @@ pub use ops::{
     upgrade, verify, write_upgraded,
 };
 pub use package::{FileInfo, InputFile};
-pub use proof::{extract_proof, read_proof_file, share_proof, verify_proof};
+pub use proof::{extract_proof, read_file, read_proof_file, share_proof, verify_proof};
 pub use providers::{PROVIDERS, PROVIDERS_CHECKED, Provider};
 pub use storage::{ensure_absent, replace, replace_with, save_new, write_new};
 pub use trust::Trust;

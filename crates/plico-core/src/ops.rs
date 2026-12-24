@@ -339,7 +339,7 @@ pub fn extract<R: Read + Seek>(
     Ok((checked, extractor.commit()?))
 }
 
-fn unseal<R: Read + Seek>(
+pub(crate) fn unseal<R: Read + Seek>(
     input: R,
     password: &str,
     trust: &Trust,

@@ -57,6 +57,23 @@ pub fn read_proof_file<R: Read + Seek>(
     Ok(keep.data)
 }
 
+/// Like [`read_proof_file`], for a file of a bundle, which needs its password.
+pub fn read_file<R: Read + Seek>(
+    bundle: R,
+    password: &str,
+    trust: &Trust,
+    index: usize,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
+    let mut keep = Keep {
+        index,
+        limit,
+        data: Vec::new(),
+    };
+    ops::unseal(bundle, password, trust, &mut keep)?;
+    Ok(keep.data)
+}
+
 struct Keep {
     index: usize,
     limit: u64,
