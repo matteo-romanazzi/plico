@@ -1,8 +1,7 @@
-// An unstamped plico being filled. A mock-up: it lives in memory only, nothing
-// is saved, encrypted or stamped.
+// An unstamped plico being filled. It lives in memory only: nothing is saved or
+// encrypted until it is stamped.
 
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
 import { Editor } from "@tiptap/core";
 import Image from "@tiptap/extension-image";
 import { Placeholder } from "@tiptap/extensions";
@@ -19,6 +18,8 @@ export type Draft = {
   items: (Note | File)[];
   selected: number;
   stamped: boolean;
+  /** Stands for the password, which is held outside the page. */
+  password?: number;
 };
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) =>
@@ -164,7 +165,7 @@ async function showItem() {
   } else {
     const message = document.createElement("p");
     message.className = "empty";
-    message.textContent = "No preview for this kind of file in the mock-up.";
+    message.textContent = "No preview for this kind of file.";
     area.replaceChildren(message);
     if (PICTURES.includes(extensionOf(item.path))) {
       try {
@@ -223,7 +224,7 @@ export function showDraft(next: Draft) {
   $<HTMLInputElement>("draft-name").value = next.name.replace(/\.plico$/, "");
   $("draft-warning").textContent = next.stamped
     ? "Mock-up: a pretend stamp. Nothing was sent or saved, and no PDF was really made."
-    : "Mock-up: nothing is saved or encrypted yet. Closing Plico loses it.";
+    : "Not saved until you stamp it. Closing Plico before that loses it.";
   $("add-note").hidden = next.stamped;
   $("add-files").hidden = next.stamped;
   $("items").replaceChildren(
@@ -314,11 +315,7 @@ export function setUpDraft(notice: (text: string) => void) {
     undo: (e) => e.chain().focus().undo().run(),
     redo: (e) => e.chain().focus().redo().run(),
     image: async (e) => {
-      const chosen = await open({
-        multiple: true,
-        filters: [{ name: "Pictures", extensions: PICTURES }],
-      });
-      if (chosen) await addPictureFiles(e, chosen);
+      await addPictureFiles(e, await invoke<string[]>("pick_files", { pictures: true }));
     },
   };
   for (const button of document.querySelectorAll<HTMLButtonElement>("#toolbar button")) {
@@ -331,7 +328,7 @@ export function setUpDraft(notice: (text: string) => void) {
   // so it can change at any time.
   const title = $<HTMLInputElement>("draft-name");
   title.onchange = () => {
-    const name = title.value.trim();
+    const name = title.value.trim().replace(/[\\/:]/g, "-");
     if (name) draft!.name = `${name}.plico`;
     title.value = draft!.name.replace(/\.plico$/, "");
   };
@@ -353,8 +350,8 @@ export function setUpDraft(notice: (text: string) => void) {
     currentNote()?.editor.commands.focus();
   };
   $("add-files").onclick = async () => {
-    const chosen = await open({ multiple: true });
-    if (chosen) {
+    const chosen = await invoke<string[]>("pick_files", { pictures: false });
+    if (chosen.length) {
       addFiles(draft!, chosen);
       showDraft(draft!);
     }

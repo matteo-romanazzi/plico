@@ -7,20 +7,29 @@
 // A released build opens no console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
+mod stamp;
+
 use std::fs;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
+use access::Access;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use plico_core::Trust;
 use serde::Serialize;
+use stamp::Passwords;
+use tauri::{DragDropEvent, Manager, State, WebviewWindow, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, FilePath, MessageDialogButtons};
 use zeroize::Zeroizing;
 
 /// Largest picture that goes into a note.
 const MAX_IMAGE: u64 = 20 << 20;
+
+const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Serialize)]
 struct Authority {
@@ -67,9 +76,14 @@ struct Folder {
     bundles: Vec<Listed>,
 }
 
-/// What is directly inside `folder`.
+/// What is directly inside `folder`, which must be in a vault.
 #[tauri::command]
-fn list_folder(folder: &Path) -> Result<Folder, String> {
+fn list_folder(access: State<'_, Access>, folder: PathBuf) -> Result<Folder, String> {
+    access.listable(&folder)?;
+    contents(&folder)
+}
+
+fn contents(folder: &Path) -> Result<Folder, String> {
     let entries = fs::read_dir(folder).map_err(|e| format!("cannot read the folder: {e}"))?;
     let (directories, others): (Vec<_>, Vec<_>) = entries
         .filter_map(Result::ok)
@@ -111,6 +125,14 @@ fn list_folder(folder: &Path) -> Result<Folder, String> {
 /// no half-written file is left behind.
 static WRITING: AtomicUsize = AtomicUsize::new(0);
 
+/// How many plicos exist only in memory, as the page last said.
+static UNSAVED: AtomicUsize = AtomicUsize::new(0);
+
+#[tauri::command]
+fn set_unsaved(count: usize) {
+    UNSAVED.store(count, Ordering::SeqCst);
+}
+
 /// Checks the bundle and writes its proof to `output`, which must not exist.
 fn write_proof(
     bundle: &Path,
@@ -138,12 +160,16 @@ fn write_proof(
 /// Returns the time the proof is for.
 #[tauri::command]
 async fn share_proof(
+    access: State<'_, Access>,
     bundle: PathBuf,
     password: String,
     roots: Option<PathBuf>,
     output: PathBuf,
 ) -> Result<String, String> {
     let password = Zeroizing::new(password);
+    access.readable(&bundle)?;
+    allowed_roots(&access, roots.as_deref())?;
+    access.writable_file(&output)?;
     WRITING.fetch_add(1, Ordering::SeqCst);
     let result = tauri::async_runtime::spawn_blocking(move || {
         write_proof(&bundle, &password, roots.as_deref(), &output)
@@ -163,6 +189,10 @@ fn trust_of(roots: Option<&Path>) -> Result<Trust, String> {
         ),
         None => Trust::System,
     })
+}
+
+fn allowed_roots(access: &Access, roots: Option<&Path>) -> Result<(), String> {
+    roots.map_or(Ok(()), |path| access.readable(path))
 }
 
 fn reader(path: &Path) -> Result<BufReader<fs::File>, String> {
@@ -212,23 +242,87 @@ async fn background<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn check_proof(proof: PathBuf, roots: Option<PathBuf>) -> Result<Proof, String> {
+async fn check_proof(
+    access: State<'_, Access>,
+    passwords: State<'_, Passwords>,
+    proof: PathBuf,
+    roots: Option<PathBuf>,
+    number: Option<u32>,
+) -> Result<Proof, String> {
+    let password = password_of(&passwords, number)?;
+    access.readable(&proof)?;
+    allowed_roots(&access, roots.as_deref())?;
     background(move || {
         let trust = trust_of(roots.as_deref())?;
-        plico_core::verify_proof(reader(&proof)?, &trust)
-            .map(proof_of)
+        let input = reader(&proof)?;
+        match &password {
+            Some(password) => plico_core::verify(input, password, &trust),
+            None => plico_core::verify_proof(input, &trust),
+        }
+        .map(proof_of)
+        .map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+struct Postmark {
+    time: String,
+    problem: Option<String>,
+    report: String,
+}
+
+/// What a plico shows without its password: the timestamp, not the files.
+#[tauri::command]
+async fn check_postmark(
+    access: State<'_, Access>,
+    plico: PathBuf,
+    roots: Option<PathBuf>,
+) -> Result<Postmark, String> {
+    access.readable(&plico)?;
+    allowed_roots(&access, roots.as_deref())?;
+    background(move || {
+        let trust = trust_of(roots.as_deref())?;
+        plico_core::check(reader(&plico)?, &trust)
+            .map(|found| Postmark {
+                problem: found.problem(),
+                report: found.to_string(),
+                time: found.time,
+            })
             .map_err(|e| e.to_string())
     })
     .await
 }
 
-/// The bytes of one file of a proof, for showing it. Nothing goes to disk.
+/// The password held for a plico, if one is meant. A proof needs none.
+fn password_of(
+    passwords: &Passwords,
+    number: Option<u32>,
+) -> Result<Option<Zeroizing<String>>, String> {
+    number
+        .map(|number| {
+            passwords
+                .get(number)
+                .ok_or_else(|| "Type the password again.".to_owned())
+        })
+        .transpose()
+}
+
+/// The bytes of one file of a proof or plico, for showing it. Nothing goes to disk.
 #[tauri::command]
 async fn proof_file(
+    access: State<'_, Access>,
     proof: PathBuf,
     roots: Option<PathBuf>,
     index: usize,
+    number: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
+    // Reading one file of a plico needs the core change on another branch.
+    if number.is_some() {
+        return Err("A file in a plico cannot be previewed yet. Use Extract all.".into());
+    }
+    access.readable(&proof)?;
+    allowed_roots(&access, roots.as_deref())?;
     background(move || {
         let trust = trust_of(roots.as_deref())?;
         plico_core::read_proof_file(reader(&proof)?, &trust, index, MAX_PREVIEW)
@@ -241,16 +335,27 @@ async fn proof_file(
 /// Returns how many files were written.
 #[tauri::command]
 async fn save_proof_files(
+    access: State<'_, Access>,
+    passwords: State<'_, Passwords>,
     proof: PathBuf,
     roots: Option<PathBuf>,
     folder: PathBuf,
+    number: Option<u32>,
 ) -> Result<usize, String> {
+    let password = password_of(&passwords, number)?;
+    access.readable(&proof)?;
+    allowed_roots(&access, roots.as_deref())?;
+    access.writable_folder(&folder)?;
     WRITING.fetch_add(1, Ordering::SeqCst);
     let result = background(move || {
         let trust = trust_of(roots.as_deref())?;
-        plico_core::extract_proof(reader(&proof)?, &trust, &folder)
-            .map(|(_, written)| written.len())
-            .map_err(|e| e.to_string())
+        let input = reader(&proof)?;
+        match &password {
+            Some(password) => plico_core::extract(input, password, &trust, &folder),
+            None => plico_core::extract_proof(input, &trust, &folder),
+        }
+        .map(|(_, written)| written.len())
+        .map_err(|e| e.to_string())
     })
     .await;
     WRITING.fetch_sub(1, Ordering::SeqCst);
@@ -259,7 +364,12 @@ async fn save_proof_files(
 
 /// The picture at `path` as a `data:` URL, which the editor can hold.
 #[tauri::command]
-fn read_image(path: &Path) -> Result<String, String> {
+fn read_image(access: State<'_, Access>, path: PathBuf) -> Result<String, String> {
+    access.readable(&path)?;
+    data_url(&path)
+}
+
+fn data_url(path: &Path) -> Result<String, String> {
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -287,24 +397,190 @@ fn read_image(path: &Path) -> Result<String, String> {
     ))
 }
 
+fn chosen(path: FilePath) -> Result<PathBuf, String> {
+    path.into_path().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn vaults(access: State<'_, Access>) -> Vec<PathBuf> {
+    access.vaults()
+}
+
+#[tauri::command]
+fn remove_vault(access: State<'_, Access>, folder: PathBuf) -> Result<(), String> {
+    access.remove_vault(&folder)
+}
+
+// The dialogs below block, so their commands are async: that keeps them off the
+// window's thread.
+
+/// Asks for a folder of plicos and remembers it.
+#[tauri::command]
+async fn add_vault(
+    window: WebviewWindow,
+    access: State<'_, Access>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .blocking_pick_folder()
+    else {
+        return Ok(None);
+    };
+    let folder = chosen(folder)?;
+    access.add_vault(folder.clone())?;
+    Ok(Some(folder))
+}
+
+/// Asks for files to put in a plico, or pictures to put in a note.
+#[tauri::command]
+async fn pick_files(
+    window: WebviewWindow,
+    access: State<'_, Access>,
+    pictures: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let mut dialog = window.dialog().file().set_parent(&window);
+    if pictures {
+        dialog = dialog.add_filter("Pictures", &PICTURES);
+    }
+    let picked = dialog.blocking_pick_files().unwrap_or_default();
+    let paths = picked
+        .into_iter()
+        .map(chosen)
+        .collect::<Result<Vec<_>, _>>()?;
+    for path in &paths {
+        access.allow_file(path);
+    }
+    Ok(paths)
+}
+
+/// Asks for one file to read: a plico or proof, or else root certificates.
+#[tauri::command]
+async fn pick_file(
+    window: WebviewWindow,
+    access: State<'_, Access>,
+    proof: bool,
+) -> Result<Option<PathBuf>, String> {
+    let mut dialog = window.dialog().file().set_parent(&window);
+    if proof {
+        dialog = dialog
+            .add_filter("Plico or proof", &["plico", "zip"])
+            .add_filter("Any file", &["*"]);
+    }
+    let Some(path) = dialog.blocking_pick_file() else {
+        return Ok(None);
+    };
+    let path = chosen(path)?;
+    access.allow_file(&path);
+    Ok(Some(path))
+}
+
+/// Asks where the files of a proof go.
+#[tauri::command]
+async fn pick_folder(
+    window: WebviewWindow,
+    access: State<'_, Access>,
+) -> Result<Option<PathBuf>, String> {
+    let Some(folder) = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .blocking_pick_folder()
+    else {
+        return Ok(None);
+    };
+    let folder = chosen(folder)?;
+    access.allow_folder(&folder);
+    Ok(Some(folder))
+}
+
+/// Asks where to save the proof of `bundle`, suggesting a place beside it.
+#[tauri::command]
+async fn pick_proof_output(
+    window: WebviewWindow,
+    access: State<'_, Access>,
+    bundle: PathBuf,
+) -> Result<Option<PathBuf>, String> {
+    let mut dialog = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("Zip", &["zip"]);
+    if let (Some(folder), Some(stem)) = (bundle.parent(), bundle.file_stem()) {
+        dialog = dialog
+            .set_directory(folder)
+            .set_file_name(format!("{} - proof.zip", stem.to_string_lossy()));
+    }
+    let Some(path) = dialog.blocking_save_file() else {
+        return Ok(None);
+    };
+    let path = chosen(path)?;
+    access.allow_output(&path);
+    Ok(Some(path))
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .manage(Access::default())
+        .manage(Passwords::default())
+        .setup(|app| {
+            let settings = app.path().app_config_dir()?;
+            app.state::<Access>().load(settings.join("vaults.json"));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             authorities,
             list_folder,
             read_image,
             share_proof,
             check_proof,
+            check_postmark,
             proof_file,
-            save_proof_files
+            save_proof_files,
+            vaults,
+            remove_vault,
+            add_vault,
+            pick_files,
+            pick_file,
+            pick_folder,
+            pick_proof_output,
+            stamp::stamp_plico,
+            stamp::keep_password,
+            stamp::forget_password,
+            set_unsaved
         ])
-        .on_window_event(|_, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event
-                && WRITING.load(Ordering::SeqCst) > 0
-            {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } if WRITING.load(Ordering::SeqCst) > 0 => {
                 api.prevent_close();
             }
+            WindowEvent::CloseRequested { api, .. } if UNSAVED.load(Ordering::SeqCst) > 0 => {
+                api.prevent_close();
+                let closing = window.clone();
+                window
+                    .dialog()
+                    .message("Plicos that are not stamped yet will be lost.")
+                    .title("Close Plico?")
+                    .buttons(MessageDialogButtons::OkCancelCustom(
+                        "Close".into(),
+                        "Keep open".into(),
+                    ))
+                    .parent(window)
+                    .show(move |close| {
+                        if close {
+                            let _ = closing.destroy();
+                        }
+                    });
+            }
+            // What is dropped on the window may be read, as if chosen.
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                let access = window.state::<Access>();
+                for path in paths {
+                    access.allow_file(path);
+                }
+            }
+            _ => {}
         })
         .run(tauri::generate_context!())
         .expect("cannot open the window");
@@ -323,7 +599,7 @@ mod tests {
         for name in ["d.plico", "Work", ".hidden"] {
             fs::create_dir(directory.path().join(name)).unwrap();
         }
-        let listed = list_folder(directory.path()).unwrap();
+        let listed = contents(directory.path()).unwrap();
         assert_eq!(listed.folders, ["d.plico", "Work"]);
         let mut names: Vec<_> = listed
             .bundles
@@ -339,10 +615,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let picture = directory.path().join("a.PNG");
         fs::write(&picture, b"abc").unwrap();
-        assert_eq!(read_image(&picture).unwrap(), "data:image/png;base64,YWJj");
+        assert_eq!(data_url(&picture).unwrap(), "data:image/png;base64,YWJj");
 
         let other = directory.path().join("a.txt");
         fs::write(&other, b"abc").unwrap();
-        assert!(read_image(&other).is_err());
+        assert!(data_url(&other).is_err());
     }
 }

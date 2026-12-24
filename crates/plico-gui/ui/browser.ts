@@ -1,8 +1,7 @@
-// The bundle browser. Proofs are really checked and shown. For bundles it is a
-// mock-up: it shows the sample data whatever is opened.
+// The bundle browser, for plicos and proofs. Only the example vaults show
+// made-up data.
 
 import { invoke } from "@tauri-apps/api/core";
-import { open, save } from "@tauri-apps/plugin-dialog";
 import * as pdfjs from "pdfjs-dist";
 import worker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { icon, shields, type IconName } from "./icons";
@@ -25,13 +24,25 @@ let from: string | undefined;
 let file: string | undefined;
 /** Root certificates chosen to be trusted instead of the usual ones. */
 let roots: string | null = null;
+export const trustedRoots = () => roots;
 export function setTrustedRoots(path: string | null) {
   roots = path;
   // The verdict depends on them.
-  if (proof && !$("open").hidden) void showProof(proof);
+  if ($("open").hidden) return;
+  if (file) void showPlico(file, !!$("verify-another").hidden);
+  else if (proof) void showProof(proof);
 }
-/** The proof on screen, if it is one that is. */
+/** The proof on screen, or the plico once its files are checked. */
 let proof: string | undefined;
+/** Stands for the plico's password, which is held outside the page. */
+let held: number | undefined;
+
+/** Forgets the password of the plico that was on screen. */
+export function forgetOpened() {
+  if (held === undefined) return;
+  void invoke("forget_password", { number: held });
+  held = undefined;
+}
 /** Counts what has been opened, so that a slow check is not shown late. */
 let opening = 0;
 /** Counts what has been selected, so that a slow page is not drawn late. */
@@ -69,6 +80,11 @@ async function preview(file: SampleFile) {
   await render(file, current);
 }
 
+/** Limits on what a PDF can make the window draw. */
+const MAX_PAGES = 50;
+const MAX_SIDE = 2400;
+const MAX_PIXELS = 40_000_000;
+
 async function render(file: SampleFile, current: number) {
   const pane = $("preview");
   switch (file.kind) {
@@ -85,18 +101,28 @@ async function render(file: SampleFile, current: number) {
     case "pdf": {
       // Drawn by the page itself, from memory: no temporary file, no viewer
       // with its own "save" button.
-      const task = pdfjs.getDocument({ data: file.data() });
-      const document_ = await task.promise;
-      for (let n = 1; n <= document_.numPages && current === selection; n++) {
-        const page = await document_.getPage(n);
-        const viewport = page.getViewport({ scale: 1.5 });
-        const canvas = document.createElement("canvas");
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        await page.render({ canvas, viewport }).promise;
-        if (current === selection) pane.append(canvas);
+      const task = pdfjs.getDocument({ data: file.data(), maxImageSize: MAX_PIXELS });
+      try {
+        const document_ = await task.promise;
+        const shown = Math.min(document_.numPages, MAX_PAGES);
+        for (let n = 1; n <= shown && current === selection; n++) {
+          const page = await document_.getPage(n);
+          const natural = page.getViewport({ scale: 1 });
+          const scale = Math.min(1.5, MAX_SIDE / Math.max(natural.width, natural.height));
+          const viewport = page.getViewport({ scale });
+          const canvas = document.createElement("canvas");
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          await page.render({ canvas, viewport }).promise;
+          if (current === selection) pane.append(canvas);
+        }
+        if (document_.numPages > shown && current === selection) {
+          const rest = `Only the first ${shown} pages are shown. Extract the file to read the rest.`;
+          pane.append(element("p", rest, "empty"));
+        }
+      } finally {
+        await task.destroy();
       }
-      await task.destroy();
       break;
     }
     default:
@@ -147,8 +173,10 @@ function setUnlocked(value: boolean) {
   }
 }
 
-/** Shows a bundle. A real one is not read by this mock-up, and says so. */
+/** Shows a plico, or else one of the made-up bundles. */
 export function showBundle(name: string, real: boolean, good = true, vault?: string, path?: string) {
+  if (real && path) return void showPlico(path, vault !== undefined);
+  forgetOpened();
   opening++;
   proof = undefined;
   $("open-bar").hidden = false;
@@ -162,25 +190,16 @@ export function showBundle(name: string, real: boolean, good = true, vault?: str
   $("bundle").hidden = false;
   $("no-bundle").hidden = true;
   $("result").textContent = "";
-  $("upgrade").hidden = real;
+  $("upgrade").hidden = false;
   $("share").hidden = false;
-  $("timestamp").hidden = real;
-  $("sample-warning").textContent = real
-    ? "Mock-up: your file has not been opened or checked. Only Share proof reads it."
-    : "Mock-up: everything below is made up.";
+  $("timestamp").hidden = false;
+  $("sample-warning").textContent = "Mock-up: everything below is made up.";
   verdict = good ? "good" : "bad";
   other = name === OTHER;
   $("unlock-hint").textContent = other
-    ? "This one has a different password from your vault. Any password works here."
+    ? "This one has a different password from the rest. Any password works here."
     : "Any password works here.";
-  setUnlocked(!real && !other && from !== undefined && isUnlocked(from));
-  if (real) {
-    $("locked").hidden = true;
-    $("shield").innerHTML = shields.unknown;
-    $("verdict").dataset.state = "unknown";
-    $("headline").textContent = "Not checked";
-    $("match").textContent = "Try the example vault to see what a checked bundle looks like.";
-  }
+  setUnlocked(!other && from !== undefined && isUnlocked(from));
 }
 
 function readableSize(bytes: number) {
@@ -213,7 +232,12 @@ async function previewProofFile(path: string, index: number, name: string) {
   const kind = kindOf(name);
   if (kind === "other") return render({ name, size: "", kind }, current);
   try {
-    const bytes = await invoke<ArrayBuffer>("proof_file", { proof: path, roots, index });
+    const bytes = await invoke<ArrayBuffer>("proof_file", {
+      proof: path,
+      roots,
+      index,
+      number: held ?? null,
+    });
     if (current !== selection) return;
     if (kind === "pdf") {
       await render({ name, size: "", kind, data: () => new Uint8Array(bytes) }, current);
@@ -224,7 +248,7 @@ async function previewProofFile(path: string, index: number, name: string) {
       const type = pictures[name.split(".").pop()!.toLowerCase()];
       const url = URL.createObjectURL(new Blob([bytes], { type }));
       const image = document.createElement("img");
-      image.onload = () => URL.revokeObjectURL(url);
+      image.onload = image.onerror = () => URL.revokeObjectURL(url);
       image.src = url;
       image.alt = name;
       pane.append(image);
@@ -241,16 +265,19 @@ type Proof = {
   report: string;
 };
 
-/** Opens a proof someone shared, and checks it. No password is involved. */
-export async function showProof(path: string) {
-  const current = ++opening;
-  $("open-bar").hidden = false;
-  $("verify-another").hidden = false;
+function verdictIs(state: keyof typeof shields, headline: string) {
+  $("shield").innerHTML = shields[state];
+  $("verdict").dataset.state = state;
+  $("headline").textContent = headline;
+}
+
+/** Empties the screen for `path`, and returns the number of this opening. */
+function prepare(path: string) {
+  forgetOpened();
   selection++;
-  proof = path;
-  file = undefined;
-  from = undefined;
+  proof = file = from = undefined;
   unlocked = false;
+  $("open-bar").hidden = false;
   $("bundle-name").textContent = path.split(/[\\/]/).pop()!;
   $("bundle").hidden = false;
   for (const id of ["no-bundle", "sample-warning", "locked", "contents", "other-verdict", "match"]) {
@@ -261,24 +288,16 @@ export async function showProof(path: string) {
   $("timestamp").hidden = false;
   // Which roots to trust is chosen next to the verdict it changes.
   $("timestamp").append($("advanced"));
-  const verdictIs = (state: keyof typeof shields, headline: string) => {
-    $("shield").innerHTML = shields[state];
-    $("verdict").dataset.state = state;
-    $("headline").textContent = headline;
-  };
   verdictIs("unknown", "Checking…");
   $("details").replaceChildren();
   $("entries").replaceChildren();
   $("preview").replaceChildren();
+  return ++opening;
+}
 
-  let checked: Proof;
-  try {
-    checked = await invoke<Proof>("check_proof", { proof: path, roots });
-  } catch (error) {
-    if (current === opening) verdictIs("bad", `Do not rely on this: ${error}`);
-    return;
-  }
-  if (current !== opening) return;
+/** Shows what a check of all the files found, and lists them. */
+function showChecked(path: string, checked: Proof) {
+  proof = path;
   const chosen = roots ? " Checked against the roots you chose." : "";
   verdictIs(
     checked.problem ? "bad" : "verified",
@@ -287,7 +306,7 @@ export async function showProof(path: string) {
       : `Verified: these files existed, exactly like this, by ${checked.time}.`,
   );
   $("match").hidden = false;
-  $("match").textContent = `The timestamp does not show who made the files.${chosen}`;
+  $("match").textContent = `The files match the timestamp.${chosen}`;
   $("details").replaceChildren(element("pre", checked.report));
   $("contents").hidden = false;
   $("extract").hidden = false;
@@ -316,10 +335,75 @@ export async function showProof(path: string) {
   ($("entries").firstElementChild as HTMLElement | null)?.click();
 }
 
+/** Opens a proof someone shared, and checks it. No password is involved. */
+export async function showProof(path: string) {
+  const current = prepare(path);
+  $("verify-another").hidden = false;
+  proof = path;
+  try {
+    const checked = await invoke<Proof>("check_proof", { proof: path, roots, number: null });
+    if (current === opening) showChecked(path, checked);
+  } catch (error) {
+    if (current === opening) verdictIs("bad", `Do not rely on this: ${error}`);
+  }
+}
+
+/** Opens a plico: its date at once, its files once the password is typed. */
+export async function showPlico(path: string, fromVault: boolean) {
+  const current = prepare(path);
+  $("verify-another").hidden = fromVault;
+  file = path;
+  $<HTMLInputElement>("open-password").value = "";
+  $("unlock-hint").textContent = "";
+  try {
+    const found = await invoke<Omit<Proof, "files">>("check_postmark", { plico: path, roots });
+    if (current !== opening) return;
+    verdictIs(
+      found.problem ? "bad" : "locked",
+      found.problem
+        ? `Do not rely on this timestamp: ${found.problem}`
+        : `Genuine timestamp from ${found.time}.`,
+    );
+    $("match").hidden = false;
+    $("match").textContent = "Type the password to check that the files inside are the ones stamped.";
+    $("details").replaceChildren(element("pre", found.report));
+    $("locked").hidden = false;
+  } catch (error) {
+    if (current === opening) verdictIs("bad", `Do not rely on this: ${error}`);
+  }
+}
+
+/** Checks the files of the plico on screen with the password typed. */
+let checking = false;
+async function openPlico(path: string, password: string) {
+  if (checking) return;
+  checking = true;
+  const current = opening;
+  const hint = (text: string) => ($("unlock-hint").textContent = text);
+  hint("Checking…");
+  forgetOpened();
+  const number = await invoke<number>("keep_password", { password });
+  try {
+    const checked = await invoke<Proof>("check_proof", { proof: path, roots, number });
+    if (current !== opening) return void invoke("forget_password", { number });
+    held = number;
+    $<HTMLInputElement>("open-password").value = "";
+    $("locked").hidden = true;
+    $("share").hidden = false;
+    showChecked(path, checked);
+  } catch (error) {
+    void invoke("forget_password", { number });
+    if (current === opening) hint(String(error));
+  } finally {
+    checking = false;
+  }
+}
+
 $("drop-shield").innerHTML = shields.verified;
 
 /** Empties the screen, ready for a proof to check. */
 export function showVerify() {
+  forgetOpened();
   opening++;
   selection++;
   proof = file = from = undefined;
@@ -332,7 +416,9 @@ export function showVerify() {
 }
 $("unlock").onsubmit = (event) => {
   event.preventDefault();
-  if (!$<HTMLInputElement>("open-password").value) return;
+  const password = $<HTMLInputElement>("open-password").value;
+  if (!password) return;
+  if (file) return void openPlico(file, password);
   // A bundle's own password does not become the vault's.
   if (!other && from !== undefined) unlock(from);
   setUnlocked(true);
@@ -371,10 +457,7 @@ $("share-fields").onsubmit = async (event) => {
   const password = $<HTMLInputElement>("share-password").value;
   const bundle = file;
   if (!bundle || !password) return status("Type the plico's password.");
-  const output = await save({
-    defaultPath: bundle.replace(/\.plico$/i, "") + " - proof.zip",
-    filters: [{ name: "Zip", extensions: ["zip"] }],
-  });
+  const output = await invoke<string | null>("pick_proof_output", { bundle });
   if (!output) return;
   const buttons = [$<HTMLButtonElement>("share-save"), $<HTMLButtonElement>("share-cancel")];
   sharing = true;
@@ -397,10 +480,15 @@ $("extract").onclick = async () => {
     $("result").textContent = "Mock-up: nothing was extracted.";
     return;
   }
-  const folder = await open({ directory: true });
+  const folder = await invoke<string | null>("pick_folder");
   if (!folder) return;
   try {
-    const count = await invoke<number>("save_proof_files", { proof: path, roots, folder });
+    const count = await invoke<number>("save_proof_files", {
+      proof: path,
+      roots,
+      folder,
+      number: held ?? null,
+    });
     $("result").textContent = count === 1 ? "1 file saved." : `${count} files saved.`;
   } catch (error) {
     $("result").textContent = String(error);

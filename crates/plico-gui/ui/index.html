@@ -8,10 +8,10 @@
   </head>
   <body>
     <nav>
-      <p class="heading">Vaults</p>
+      <p class="heading">Folders</p>
       <ul id="vaults"></ul>
-      <button id="add-vault" data-icon="add">Add vault…</button>
-      <button id="example-vault" data-icon="sparkle">Example vaults</button>
+      <button id="add-vault" data-icon="add">Add folder…</button>
+      <button id="example-vault" data-icon="sparkle" hidden>Example folders</button>
       <span class="space"></span>
       <button data-screen="open" data-icon="verify">Verify</button>
     </nav>
@@ -46,7 +46,7 @@
 
       <section id="draft" hidden>
         <header class="bar">
-          <button id="draft-back" data-icon="arrowLeft">Vault</button>
+          <button id="draft-back" data-icon="arrowLeft">Back</button>
           <input type="text" id="draft-name" aria-label="Name of this plico" title="Rename" />
           <span class="space"></span>
           <button id="add-note" data-icon="noteEdit">New note</button>
@@ -75,7 +75,7 @@
 
       <section id="open" hidden>
         <header class="bar" id="open-bar">
-          <button id="back" data-icon="arrowLeft" hidden>Vault</button>
+          <button id="back" data-icon="arrowLeft" hidden>Back</button>
           <button id="verify-another" data-icon="open">Verify another</button>
           <span class="space"></span>
           <span id="result" class="small" role="status"></span>
@@ -84,11 +84,11 @@
           <button id="upgrade" hidden data-icon="arrowSync">Upgrade</button>
         </header>
         <div class="pane" id="no-bundle">
-          <h2>Verify a proof</h2>
-          <p>Check what someone shared with you. No password or account is needed.</p>
+          <h2>Check a plico or a proof</h2>
+          <p>A proof needs no password. A plico needs its own to show what is inside.</p>
           <div id="drop-zone">
             <svg id="drop-shield" viewBox="0 0 48 48" aria-hidden="true"></svg>
-            <p>Drag the proof (.zip) here</p>
+            <p>Drag a .plico or a proof (.zip) here</p>
             <button id="choose-bundle" class="primary" data-icon="open">Choose file…</button>
           </div>
         </div>
@@ -119,7 +119,7 @@
       </section>
 
       <footer>
-        <span>Preview: only proofs work on real files so far.</span>
+        <span></span>
         <button id="ask-stamp" class="primary" data-icon="lockClosed">Stamp…</button>
       </footer>
     </main>
@@ -188,8 +188,8 @@
           <label>Password <input type="password" id="new-password" autocomplete="off" /></label>
           <label>Repeat password <input type="password" id="new-repeat" autocomplete="off" /></label>
           <p class="small">
-            Plico remembers it until you lock the vault. There is no way to recover a
-            forgotten password.
+            You need it to open this plico. There is no way to recover a forgotten
+            password.
           </p>
         </div>
         <p class="small" id="new-known">It gets the password you unlocked with.</p>
@@ -209,7 +209,7 @@
         </label>
         <label>Or its web address <input type="url" id="tsa" placeholder="https://…" /></label>
         <p id="about" class="small" hidden></p>
-        <p class="small">The plico keeps the password you gave it.</p>
+        <p class="small">It opens with the password you gave it.</p>
         <details id="advanced">
           <summary>Advanced</summary>
           <p class="row">
@@ -230,7 +230,7 @@
         <p class="row end">
           <button type="button" id="cancel">Cancel</button>
           <span class="small" id="stamp-problem" role="alert"></span>
-          <button class="primary">Pretend to stamp</button>
+          <button class="primary" id="stamp-go">Stamp</button>
         </p>
       </form>
     </dialog>

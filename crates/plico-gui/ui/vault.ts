@@ -1,16 +1,13 @@
-// The vaults: folders of bundles, listed in the sidebar. Listing a real folder
-// works. Checking the postmarks, locking, and making folders are not done yet:
-// real bundles show as not checked, and new folders are only in memory.
+// The vaults: folders of bundles, listed in the sidebar. A real folder is listed
+// and each timestamp in it checked. Locking and making folders are only done for
+// the made-up vaults.
 
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
+import { trustedRoots } from "./browser";
 import { addNote, newDraft, type Draft } from "./draft";
 import { icon, shields } from "./icons";
 import { confirmDelete, showMenu } from "./menu";
 import { isUnlocked, lock, onSession } from "./session";
-
-/** Where the list of vaults is remembered. */
-const VAULTS_KEY = "vaults";
 
 type Entry = {
   name: string;
@@ -106,9 +103,6 @@ const realVault = (path: string): Vault => ({
   here: "",
 });
 
-const remember = () =>
-  localStorage.setItem(VAULTS_KEY, JSON.stringify(vaults.filter((v) => v.real).map((v) => v.id)));
-
 const rowOfDraft = ({ draft, folder }: { draft: Draft; folder: string }): Entry => ({
   name: draft.name,
   folder,
@@ -118,10 +112,42 @@ const rowOfDraft = ({ draft, folder }: { draft: Draft; folder: string }): Entry 
   draft,
 });
 
+/** Tells the window how many plicos closing it would lose. */
+function countUnsaved() {
+  const count = drafts.filter((d) => d.draft.password !== undefined).length;
+  void invoke("set_unsaved", { count });
+}
+
+/** Whether the folder on screen already has a plico called `name`. */
+export function nameTaken(name: string) {
+  const wanted = name.toLowerCase();
+  const here = drafts.filter((d) => d.vault === current?.id && d.folder === current.here);
+  return [...here.map((d) => d.draft), ...(current?.entries ?? [])].some(
+    (other) => other.name.toLowerCase() === wanted,
+  );
+}
+
 export function addDraft(draft: Draft) {
   if (!current) return;
   drafts.unshift({ draft, vault: current.id, folder: current.here });
+  countUnsaved();
   draw();
+}
+
+/** Where a plico that is not yet stamped will be saved, if its vault is real. */
+export function destination(draft: Draft): string | undefined {
+  const found = drafts.find((other) => other.draft === draft);
+  const vault = vaults.find((other) => other.id === found?.vault);
+  if (!found || !vault?.real) return undefined;
+  return found.folder ? `${vault.id}/${found.folder}` : vault.id;
+}
+
+/** Forgets a plico that is now a file, and reads its folder again. */
+export function saved(draft: Draft) {
+  const at = drafts.findIndex((other) => other.draft === draft);
+  if (at >= 0) drafts.splice(at, 1);
+  countUnsaved();
+  if (current) void go(current, current.here);
 }
 
 /** The names of the folders directly inside the one on screen. */
@@ -152,8 +178,9 @@ async function go(vault: Vault, folder: string) {
         folder,
         detail: modified ? `File changed ${new Date(modified).toLocaleDateString()}` : "",
         shield: "unknown",
-        status: "Not checked yet",
+        status: "Checking…",
       }));
+      void checkAll(vault, folder, vault.entries);
     } catch (error) {
       hooks.report(String(error));
     }
@@ -161,10 +188,31 @@ async function go(vault: Vault, folder: string) {
   draw();
 }
 
+/** Checks the timestamp of each plico listed, which needs no password. That the
+ * files inside are the stamped ones is only checked when one is opened. */
+async function checkAll(vault: Vault, folder: string, entries: Entry[]) {
+  for (const entry of entries) {
+    // Another folder is on screen by now, or this one was read again.
+    if (vault.entries !== entries && !vault.entries.includes(entry)) return;
+    try {
+      const found = await invoke<{ time: string; problem: string | null }>("check_postmark", {
+        plico: `${vault.id}/${join(folder, entry.name)}`,
+        roots: trustedRoots(),
+      });
+      entry.shield = found.problem ? "bad" : "locked";
+      entry.status = found.problem ? "Not trusted" : "Genuine timestamp";
+      entry.detail = found.time;
+    } catch {
+      entry.shield = "unknown";
+      entry.status = "Cannot be checked";
+    }
+    draw();
+  }
+}
+
 function add(vault: Vault) {
   const known = vaults.find((other) => other.id === vault.id);
   if (!known) vaults.push(vault);
-  remember();
   return known ?? vault;
 }
 
@@ -220,17 +268,23 @@ function drawVaults() {
       padlock.onclick = () => (open ? lock(vault.id) : hooks.askUnlock(vault));
       const item = document.createElement("li");
       if (vault === current) item.setAttribute("aria-current", "true");
-      item.append(name, padlock);
+      item.append(name);
+      // Locking is not done for real folders yet, so they offer none.
+      if (!vault.real) item.append(padlock);
       item.oncontextmenu = (event) =>
         showMenu(event, [
-          [open ? "Lock" : "Unlock", () => padlock.click()],
+          ...(vault.real
+            ? []
+            : [[open ? "Lock" : "Unlock", () => padlock.click()] as [string, () => void]]),
           [
             "Remove from list",
             () => {
               lock(vault.id);
               vaults.splice(vaults.indexOf(vault), 1);
               if (current === vault) current = vaults[0];
-              remember();
+              if (vault.real) {
+                invoke("remove_vault", { folder: vault.id }).catch((e) => hooks.report(String(e)));
+              }
               hooks.show();
               if (current) void go(current, current.here);
               else draw();
@@ -280,7 +334,11 @@ function askDelete(vault: Vault, entry: Entry) {
     vault.real && !entry.draft ? " (Mock-up: the file on your disk is not touched.)" : "";
   confirmDelete(entry.name, consequence + mock, () => {
     if (entry.draft) {
+      if (entry.draft.password !== undefined) {
+        void invoke("forget_password", { number: entry.draft.password });
+      }
       drafts.splice(drafts.findIndex((other) => other.draft === entry.draft), 1);
+      countUnsaved();
     } else {
       vault.entries = vault.entries.filter((other) => other !== entry);
     }
@@ -311,14 +369,16 @@ function bundleRow(vault: Vault, entry: Entry) {
           vault.id,
           vault.real ? `${vault.id}/${join(vault.here, entry.name)}` : undefined,
         );
+  // Deleting a file from disk is not done yet, so it is not offered.
+  const removable = !vault.real || !!entry.draft;
   row.oncontextmenu = (event) =>
     showMenu(event, [
       ["Open", () => row.click()],
-      ["Delete", () => askDelete(vault, entry)],
+      ...(removable ? [["Delete", () => askDelete(vault, entry)] as [string, () => void]] : []),
     ]);
   // The Delete key does the same.
   row.onkeydown = (event) => {
-    if (event.key === "Delete") askDelete(vault, entry);
+    if (removable && event.key === "Delete") askDelete(vault, entry);
   };
   const item = document.createElement("li");
   item.append(row);
@@ -331,7 +391,7 @@ function draw() {
   const open = !!vault && isUnlocked(vault.id);
   if (wasOpen && !open) browsing = undefined;
   wasOpen = open;
-  const gate = !!vault && !open && browsing !== vault.id;
+  const gate = !!vault && !vault.real && !open && browsing !== vault.id;
   $("gate").hidden = !gate;
   $("vault-bar").hidden = gate;
   $("vault-list").hidden = gate;
@@ -343,9 +403,10 @@ function draw() {
     $("path").replaceChildren();
     $("bundles").replaceChildren();
     $("vault-empty").hidden = false;
-    $("vault-empty").textContent = "Add a vault: the folder where you keep your plicos.";
+    $("vault-empty").textContent = "Add the folder where you keep your plicos.";
     return;
   }
+  $("new-folder").hidden = vault.real;
   drawPath(vault);
   const wanted = $<HTMLInputElement>("search").value.toLowerCase();
   const matches = (name: string) => name.toLowerCase().includes(wanted);
@@ -369,10 +430,14 @@ function draw() {
 export function setUpVaults(given: Hooks) {
   hooks = given;
   $("add-vault").onclick = async () => {
-    const folder = await open({ directory: true });
-    if (!folder) return;
-    hooks.show();
-    void go(add(realVault(folder)), "");
+    try {
+      const folder = await invoke<string | null>("add_vault");
+      if (!folder) return;
+      hooks.show();
+      void go(add(realVault(folder)), "");
+    } catch (error) {
+      hooks.report(String(error));
+    }
   };
   $("example-vault").onclick = () => {
     const [first] = examples().map(add);
@@ -412,12 +477,10 @@ export function setUpVaults(given: Hooks) {
     draw();
   };
 
-  // The single folder remembered by an earlier version.
-  const single = localStorage.getItem("vault");
-  const paths: string[] = JSON.parse(localStorage.getItem(VAULTS_KEY) ?? "[]");
-  if (single && !paths.includes(single)) paths.push(single);
-  localStorage.removeItem("vault");
-  paths.forEach((path) => add(realVault(path)));
-  if (vaults[0]) void go(vaults[0], "");
-  else draw();
+  draw();
+  void invoke<string[]>("vaults").then((paths) => {
+    paths.forEach((path) => add(realVault(path)));
+    if (current) draw();
+    else if (vaults[0]) void go(vaults[0], "");
+  });
 }

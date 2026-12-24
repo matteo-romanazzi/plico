@@ -76,26 +76,33 @@ export function decorate() {
   }
 }
 
-const body = (left: string, right: string) =>
-  `<path fill="${left}" d="M24 3C18 8 12 10 5 10v13c0 11 8 19 19 23z"/>` +
-  `<path fill="${right}" d="M24 3c6 5 12 7 19 7v13c0 11-8 19-19 23z"/>`;
+/** The wax over the flap, and the ring pressed into it. */
+const seal = (wax: string, ring: string) =>
+  `<path fill="${wax}" d="M30.5 20.0Q30.9 21.7 29.8 23.0Q29.4 24.7 27.7 25.3Q26.5 26.7 24.8 26.5Q23.1 27.1 21.7 26.1Q19.9 25.9 19.1 24.3Q17.7 23.3 17.7 21.6Q16.9 20.0 17.7 18.4Q17.7 16.7 19.1 15.7Q19.9 14.1 21.7 13.9Q23.1 12.9 24.8 13.5Q26.5 13.3 27.7 14.7Q29.4 15.3 29.8 17.0Q30.9 18.3 30.5 20.0z"/>` +
+  `<circle cx="24" cy="20" r="3" fill="none" stroke="${ring}" stroke-width="1.4"/>`;
+
+/** A plico: a tall envelope, for sheets kept flat, with its flap sealed. */
+const body = (paper: string, flap: string, wax = "#e0a526", ring = "#9a6a08") =>
+  `<rect x="9" y="2" width="30" height="44" rx="2.500" fill="${paper}" stroke="${flap}" stroke-width="1.500"/>` +
+  `<path fill="${flap}" stroke="${flap}" stroke-width="1.500" stroke-linejoin="round" d="M9 3h30L24 20z"/>` +
+  seal(wax, ring);
 const badge = (colour: string, mark: string) =>
   `<circle cx="35" cy="36" r="11" fill="${colour}" stroke="#fff" stroke-width="2"/>` +
   `<g fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${mark}</g>`;
 
 const tick = '<path d="M29.5 36.5l4 4 7-8"/>';
 const lock = '<path d="M31 36h8v5h-8zM32.5 36v-2.5a2.5 2.5 0 015 0V36" stroke-width="2"/>';
-const blue = body("#2b88d8", "#0f62c4");
+const blue = body("#f6ecd0", "#0f62c4");
 
-/** What the shield says. A green tick is only for a bundle checked in full. */
+/** What the badge on a plico says. A green tick is only for a bundle checked in full. */
 export const shields = {
   verified: blue + badge("#107c10", tick),
   locked: blue + badge("#5c5c5c", lock),
   draft:
-    '<path fill="none" stroke="#8a8a8a" stroke-width="2.5" stroke-dasharray="5 3" d="M24 3C18 8 12 10 5 10v13c0 11 8 19 19 23 11-4 19-12 19-23V10c-7 0-13-2-19-7z"/>' +
+    '<g fill="none" stroke="#8a8a8a" stroke-width="2.5" stroke-dasharray="5 3" stroke-linejoin="round"><rect x="9" y="2" width="30" height="44" rx="2.500"/><path d="M9 3l15 17 15-17"/></g>' +
     badge("#b86e00", '<path d="M30.500 40.500l1-4 7-7 3 3-7 7z" stroke-width="2"/>'),
   unknown:
-    body("#9a9a9a", "#7a7a7a") +
+    body("#e4e4e4", "#7a7a7a", "#c4c4c4", "#6a6a6a") +
     badge("#5c5c5c", '<path d="M31.5 32.5c0-5 8-5 7 0-.5 2.5-3.500 2.5-3.500 5.500M35 41.500v.1"/>'),
-  bad: body("#d83b3b", "#b3261e") + badge("#7a1712", '<path d="M31 32l8 8M39 32l-8 8"/>'),
+  bad: body("#f7d9d9", "#b3261e") + badge("#7a1712", '<path d="M31 32l8 8M39 32l-8 8"/>'),
 };

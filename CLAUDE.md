@@ -16,8 +16,9 @@ only.
 - `crates/plico-cli`: command-line tool, a thin adapter over the library. Keep
   features out of it.
 - `crates/plico-gui`: desktop window (Tauri, TypeScript in `ui/`), also a thin
-  adapter. Only sharing a proof and verifying one work on real files; the rest is
-  a mock-up with made-up data. To run it: `npm ci && npm run build` in the crate,
+  adapter. Making and stamping a plico, opening one, sharing a proof and verifying
+  one work on real files. Unstamped plicos live only in memory, and the hidden
+  example vaults are made up. To run it: `npm ci && npm run build` in the crate,
   then `cargo run -p plico-gui`.
 
 ## Commands

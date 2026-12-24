@@ -8,13 +8,13 @@
   "dependencies": {
     "@fluentui/svg-icons": "^1.1.348",
     "@tauri-apps/api": "^2.13.0",
-    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tiptap/core": "^3.35.3",
     "@tiptap/extension-image": "^3.35.3",
     "@tiptap/extensions": "^3.35.3",
     "@tiptap/pm": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
-    "pdfjs-dist": "^6.5.438"
+    "pdfjs-dist": "^6.5.438",
+    "pdfmake": "0.3.16"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.1",
