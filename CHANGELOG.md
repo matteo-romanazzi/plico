@@ -9,6 +9,12 @@ The first version.
 
 ### Added
 
+- A desktop window (work in progress): make, stamp and open a plico, preview and
+  extract its files, and share or check a proof. A plico is only saved once you
+  stamp it.
+
+The command-line tool can also:
+
 - Seal one file or several with a password, and have an independent timestamp
   authority date them.
 - Type a note and seal it the same way.

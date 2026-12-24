@@ -66,8 +66,8 @@ Plico never overwrites an existing file.
 
 ## Desktop window (work in progress)
 
-A window for people who would rather not type commands. It is unfinished and not
-part of any download yet.
+A window for people who would rather not type commands. It is unfinished, and
+comes in the downloads as `plico-desktop`, next to the command-line tool.
 
 - **Works:** make a plico from notes and files, stamp it, open it, extract its
   files, share a proof and check one.
@@ -75,7 +75,7 @@ part of any download yet.
   before that loses it. Newer certificate answers can only be fetched with
   `plico upgrade`.
 
-To try it, install [Rust](https://rustup.rs) and [Node.js](https://nodejs.org),
+To build it yourself, install [Rust](https://rustup.rs) and [Node.js](https://nodejs.org),
 then run this inside the repository (it has been built on Windows):
 
 ```bash
