@@ -26,6 +26,9 @@ These steps use the terminal. Download `plico-cli` from the
 `.zip` or Linux `.tar.gz`) and extract it. On other systems, install
 [Rust](https://rustup.rs) and run `cargo build --release -p plico-cli`.
 
+The commands below say `plico`. From inside the extracted folder, type
+`.\plico.exe` on Windows or `./plico` on Linux.
+
 **Seal and date a file.** You choose a password, and get `idea.txt.plico`:
 
 ```bash

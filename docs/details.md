@@ -203,7 +203,8 @@ of these with the certificates you give.
 - **Archiving:** keeping files, with proof of when they existed, for the long
   term.
 - **Every platform:** all features live in one Rust library (`plico-core`), so a
-  command line, a GUI or a mobile app can behave the same. Today there is the
-  command line (`plico-cli`).
+  command line, a GUI or a mobile app can behave the same. Today there are the
+  command line (`plico-cli`) and a desktop window (`plico-desktop`, work in
+  progress).
 - **Quick checks** that don't depend on file size. `check` does this for the
   postmark; showing that the sealed file matches it still takes `verify`.

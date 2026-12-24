@@ -106,7 +106,7 @@ const realVault = (path: string): Vault => ({
 const rowOfDraft = ({ draft, folder }: { draft: Draft; folder: string }): Entry => ({
   name: draft.name,
   folder,
-  detail: "not saved (mock-up)",
+  detail: "not saved yet",
   shield: draft.stamped ? "locked" : "draft",
   status: draft.stamped ? "Pretend stamp" : "Not stamped",
   draft,
@@ -399,6 +399,8 @@ function draw() {
   for (const id of ["new-plico", "new-folder", "search"]) {
     $<HTMLButtonElement>(id).disabled = !vault;
   }
+  // Making folders is only done in the made-up vaults.
+  $("new-folder").hidden = !vault || vault.real;
   if (!vault) {
     $("path").replaceChildren();
     $("bundles").replaceChildren();
@@ -406,7 +408,6 @@ function draw() {
     $("vault-empty").textContent = "Add the folder where you keep your plicos.";
     return;
   }
-  $("new-folder").hidden = vault.real;
   drawPath(vault);
   const wanted = $<HTMLInputElement>("search").value.toLowerCase();
   const matches = (name: string) => name.toLowerCase().includes(wanted);

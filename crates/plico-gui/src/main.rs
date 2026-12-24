@@ -1,8 +1,8 @@
 //! Desktop window for `plico-core`. The screens are in `ui/`; this side does
 //! what a web page cannot.
 //!
-//! Mostly a preview of the layout: only proofs work on real files, sharing one
-//! and checking one.
+//! Work in progress: stamping, opening, sharing a proof and checking one work on
+//! real files. An unstamped plico lives only in memory.
 
 // A released build opens no console window on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -43,6 +43,11 @@ struct Authority {
 struct Authorities {
     checked: &'static str,
     list: Vec<Authority>,
+}
+
+#[tauri::command]
+fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
 }
 
 #[tauri::command]
@@ -533,6 +538,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            version,
             authorities,
             list_folder,
             read_image,

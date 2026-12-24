@@ -332,6 +332,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 void setUpAuthorities();
+void invoke<string>("version").then((version) => ($("version").textContent = `Version ${version}`));
 void getCurrentWebview().onDragDropEvent(({ payload }) => {
   document.body.classList.toggle(
     "dragging",
